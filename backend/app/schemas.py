@@ -172,15 +172,37 @@ class FileResponse(BaseModel):
 
 
 class UploadInitRequest(BaseModel):
-    filename: str = Field(min_length=1, max_length=255)
-    mime_type: str = Field(default="application/octet-stream", max_length=255)
+    filename: str = Field(min_length=1, max_length=1024)
+    mime_type: Optional[str] = Field(default="application/octet-stream", max_length=255)
     total_size: int = Field(ge=0)
     folder_id: Optional[str] = None
 
     @field_validator("filename")
     @classmethod
     def validate_filename(cls, v: str) -> str:
-        return sanitize_item_name(v)
+        cleaned = CONTROL_CHARS_RE.sub("", v or "").strip().replace("\\", "/")
+        base = os.path.basename(cleaned).strip()
+        if len(base) > 255:
+            stem, ext = os.path.splitext(base)
+            ext = ext[:32]
+            base = f"{stem[: 255 - len(ext)]}{ext}"
+        return sanitize_item_name(base)
+
+    @field_validator("mime_type", mode="before")
+    @classmethod
+    def validate_mime_type(cls, v: Optional[str]) -> str:
+        cleaned = (str(v) if v is not None else "").strip()
+        if not cleaned:
+            return "application/octet-stream"
+        return cleaned[:255]
+
+    @field_validator("folder_id", mode="before")
+    @classmethod
+    def validate_folder_id(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = str(v).strip()
+        return cleaned or None
 
 
 class UploadInitResponse(BaseModel):

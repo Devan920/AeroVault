@@ -87,26 +87,6 @@ async def _run_non_destructive_migrations(conn: AsyncConnection) -> None:
         )
         logger.info("Migrated file_chunks: added webhook_index column")
 
-    folder_cols = await _get_existing_columns(conn, "folders")
-    if folder_cols and "owner_id" not in folder_cols:
-        await conn.exec_driver_sql(
-            "ALTER TABLE folders ADD COLUMN owner_id VARCHAR(36) REFERENCES users(id) ON DELETE CASCADE"
-        )
-        await conn.exec_driver_sql(
-            "CREATE INDEX IF NOT EXISTS ix_folders_owner_id ON folders (owner_id)"
-        )
-        logger.info("Migrated folders: added owner_id column")
-
-    file_cols = await _get_existing_columns(conn, "files")
-    if file_cols and "owner_id" not in file_cols:
-        await conn.exec_driver_sql(
-            "ALTER TABLE files ADD COLUMN owner_id VARCHAR(36) REFERENCES users(id) ON DELETE CASCADE"
-        )
-        await conn.exec_driver_sql(
-            "CREATE INDEX IF NOT EXISTS ix_files_owner_id ON files (owner_id)"
-        )
-        logger.info("Migrated files: added owner_id column")
-
 
 async def init_db(target_engine: AsyncEngine | None = None) -> None:
     db_engine = target_engine or engine

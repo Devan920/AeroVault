@@ -14,6 +14,7 @@ from app.config import Settings, get_settings
 from app.database import create_engine_from_url, dispose_db, get_db, init_db
 from app.main import create_app
 from app.models import FileChunk
+from app.services.webhook_pool import WebhookPool
 
 
 @pytest.mark.asyncio
@@ -49,6 +50,7 @@ async def test_open_access_health_and_security_headers(
 @pytest.mark.asyncio
 async def test_legacy_sqlite_migration_preserves_files_directly(
     tmp_path: Path,
+    mock_discord,
 ) -> None:
     legacy_db = tmp_path / "legacy.db"
     con = sqlite3.connect(legacy_db)
@@ -96,7 +98,9 @@ async def test_legacy_sqlite_migration_preserves_files_directly(
 
     mig_settings = Settings(
         ENVIRONMENT="development",
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
         database_url=f"sqlite+aiosqlite:///{legacy_db.as_posix()}",
+        chunk_size_bytes=1024,
         static_dir="",
     )
     mig_engine = create_engine_from_url(mig_settings.async_database_url)
@@ -106,6 +110,11 @@ async def test_legacy_sqlite_migration_preserves_files_directly(
     app = create_app(custom_settings=mig_settings)
     app.state.settings = mig_settings
     app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=mig_settings.webhook_urls,
+        transport=mock_discord.build_transport(),
+    )
+    app.state.webhook_pool = pool
 
     async def override_db():
         async with session_factory() as s:
@@ -123,7 +132,110 @@ async def test_legacy_sqlite_migration_preserves_files_directly(
         inside = (await ac.get("/api/drive?folder_id=f1")).json()
         assert [f["name"] for f in inside["files"]] == ["legacy.bin"]
 
+        up = await ac.post(
+            "/api/files/uploads/init",
+            json={"filename": "new.txt", "mime_type": "text/plain", "total_size": 5, "folder_id": "f1"},
+        )
+        assert up.status_code == 201
+
+    await pool.close()
     await dispose_db(mig_engine)
+
+
+@pytest.mark.asyncio
+async def test_auth_era_sqlite_with_owner_id_column_works_without_login(
+    tmp_path: Path,
+    mock_discord,
+) -> None:
+    auth_era_db = tmp_path / "auth_era.db"
+    con = sqlite3.connect(auth_era_db)
+    con.executescript(
+        """
+        CREATE TABLE users (id VARCHAR(36) PRIMARY KEY);
+        CREATE TABLE folders (
+            id VARCHAR(36) PRIMARY KEY,
+            name VARCHAR(255) NOT NULL,
+            parent_id VARCHAR(36),
+            owner_id VARCHAR(36),
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        );
+        CREATE TABLE files (
+            id VARCHAR(36) PRIMARY KEY,
+            name VARCHAR(255) NOT NULL,
+            mime_type VARCHAR(255) NOT NULL,
+            size BIGINT NOT NULL,
+            folder_id VARCHAR(36),
+            owner_id VARCHAR(36),
+            status VARCHAR(32) NOT NULL,
+            chunk_size INTEGER NOT NULL,
+            total_chunks INTEGER NOT NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        );
+        CREATE TABLE file_chunks (
+            id VARCHAR(36) PRIMARY KEY,
+            file_id VARCHAR(36) NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            size INTEGER NOT NULL,
+            sha256 VARCHAR(64),
+            webhook_index INTEGER NOT NULL DEFAULT 0,
+            webhook_id VARCHAR(64) NOT NULL,
+            message_id VARCHAR(64) NOT NULL,
+            attachment_id VARCHAR(64),
+            attachment_url TEXT NOT NULL,
+            url_expires_at DATETIME,
+            created_at DATETIME NOT NULL
+        );
+        """
+    )
+    con.commit()
+    con.close()
+
+    settings = Settings(
+        ENVIRONMENT="development",
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
+        database_url=f"sqlite+aiosqlite:///{auth_era_db.as_posix()}",
+        chunk_size_bytes=1024,
+        static_dir="",
+    )
+    engine = create_engine_from_url(settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=settings)
+    app.state.settings = settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=settings.webhook_urls,
+        transport=mock_discord.build_transport(),
+    )
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_db] = override_db
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as ac:
+        created_folder = await ac.post("/api/folders", json={"name": "OwnedEra"})
+        assert created_folder.status_code == 201
+        fid = created_folder.json()["id"]
+
+        up = await ac.post(
+            "/api/files/upload",
+            data={"folder_id": fid},
+            files={"file": ("hello.txt", b"hello-world", "text/plain")},
+        )
+        assert up.status_code == 201
+        assert up.json()["name"] == "hello.txt"
+
+    await pool.close()
+    await dispose_db(engine)
 
 
 @pytest.mark.asyncio
@@ -466,7 +578,7 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         sw_res = await ac.get("/service-worker.js")
         assert sw_res.status_code == 200
         assert "javascript" in sw_res.headers["content-type"].lower()
-        assert "aerovault-shell-v5" in sw_res.text
+        assert "aerovault-shell-v6" in sw_res.text
 
         index_res = await ac.get("/")
         assert index_res.status_code == 200
@@ -478,4 +590,137 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         missing_api = await ac.get("/api/does-not-exist")
         assert missing_api.status_code == 404
 
+    await dispose_db(engine)
+
+
+@pytest.mark.asyncio
+async def test_single_webhook_parallel_uploads_and_query_params(
+    tmp_path: Path,
+    mock_discord,
+) -> None:
+    single_settings = Settings(
+        ENVIRONMENT="development",
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1?wait=true&thread_id=42",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'single.db').as_posix()}",
+        chunk_size_bytes=1024,
+        static_dir="",
+    )
+    assert single_settings.webhook_urls == [
+        "https://discord.com/api/webhooks/wh1/tok1?wait=true&thread_id=42"
+    ]
+
+    engine = create_engine_from_url(single_settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=single_settings)
+    app.state.settings = single_settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=single_settings.webhook_urls,
+        transport=mock_discord.build_transport(),
+    )
+    assert pool.node_count == 1
+    assert pool._nodes[0].upload_url() == (
+        "https://discord.com/api/webhooks/wh1/tok1?thread_id=42&wait=true"
+    )
+    assert pool._nodes[0].message_url("999") == (
+        "https://discord.com/api/webhooks/wh1/tok1/messages/999?thread_id=42"
+    )
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: single_settings
+    app.dependency_overrides[get_db] = override_db
+
+    mock_discord.rate_limit_once_webhook = "wh1"
+    payload = b"single-webhook-chunk-" * 200  # 4200 bytes -> 5 chunks
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as ac:
+        init_res = await ac.post(
+            "/api/files/uploads/init",
+            json={
+                "filename": ("long_" * 60) + "archive.bin",
+                "mime_type": None,
+                "total_size": len(payload),
+                "folder_id": "",
+            },
+        )
+        assert init_res.status_code == 201
+        uid = init_res.json()["upload_id"]
+        csize = init_res.json()["chunk_size"]
+        total_chunks = init_res.json()["total_chunks"]
+        assert total_chunks == 5
+
+        async def _send_raw(idx: int) -> httpx.Response:
+            return await ac.put(
+                f"/api/files/uploads/{uid}/chunks/{idx}",
+                content=payload[idx * csize : (idx + 1) * csize],
+                headers={"Content-Type": "application/octet-stream"},
+            )
+
+        responses = await asyncio.gather(*(_send_raw(i) for i in range(total_chunks)))
+        assert all(r.status_code == 200 for r in responses)
+
+        # Retry duplicate chunk idempotently without IntegrityError
+        dup_res = await ac.put(
+            f"/api/files/uploads/{uid}/chunks/0",
+            files={"file": ("part_0.bin", payload[:csize], "application/octet-stream")},
+        )
+        assert dup_res.status_code == 200
+
+        done = await ac.post(f"/api/files/uploads/{uid}/complete")
+        assert done.status_code == 200
+        assert done.json()["name"].endswith(".bin")
+        assert len(done.json()["name"]) <= 255
+
+        streamed = await ac.get(f"/api/files/{uid}/content")
+        assert streamed.status_code == 200
+        assert streamed.content == payload
+
+    await pool.close()
+    await dispose_db(engine)
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_webhooks_returns_clean_503(tmp_path: Path) -> None:
+    empty_settings = Settings(
+        ENVIRONMENT="development",
+        discord_webhook_urls="",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'empty.db').as_posix()}",
+        static_dir="",
+    )
+    engine = create_engine_from_url(empty_settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=empty_settings)
+    app.state.settings = empty_settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(webhook_urls=[])
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: empty_settings
+    app.dependency_overrides[get_db] = override_db
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as ac:
+        res = await ac.post(
+            "/api/files/uploads/init",
+            json={"filename": "photo.png", "mime_type": "image/png", "total_size": 128},
+        )
+        assert res.status_code == 503
+        assert "DISCORD_WEBHOOKS" in res.json()["detail"]
+
+    await pool.close()
     await dispose_db(engine)

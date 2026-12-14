@@ -58,11 +58,17 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             ),
         )
         app.state.http_client = http_client
+        webhook_count = len(app_settings.webhook_urls)
         app.state.webhook_pool = WebhookPool(
             webhook_urls=app_settings.webhook_urls,
             request_timeout=app_settings.discord_request_timeout,
             client=http_client,
-            max_concurrent_uploads=max(4, min(12, len(app_settings.webhook_urls) * 2)),
+            max_concurrent_uploads=1 if webhook_count <= 1 else max(2, min(12, webhook_count * 2)),
+        )
+        logger.info(
+            "Storage pool initialized (endpoints=%d, mode=%s)",
+            webhook_count,
+            "single" if webhook_count == 1 else ("unconfigured" if webhook_count == 0 else "round-robin"),
         )
         try:
             yield

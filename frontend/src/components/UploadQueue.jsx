@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react";
 import { formatEta, formatSpeed } from "../utils/format";
+import { formatErrorMessage } from "../api/client";
 
 export default function UploadQueue({ items, onCancel, onDismiss, onClearFinished }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -69,7 +70,7 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
                   ? "Synced"
                   : item.status === "cancelled"
                     ? "Cancelled"
-                    : item.error || "Upload failed";
+                    : formatErrorMessage(item.error, "Upload failed");
             const speedText =
               item.status === "uploading" ? formatSpeed(item.speedBytesPerSec) : "";
             const etaText =
@@ -82,13 +83,18 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
                     <div className="text-xs font-medium text-ink truncate">
                       {item.filename}
                     </div>
-                    <div className="flex items-center gap-1.5 text-[11px] mt-0.5 truncate">
+                    <div
+                      className={`flex items-center gap-1.5 text-[11px] mt-0.5 ${
+                        item.status === "error" ? "" : "truncate"
+                      }`}
+                    >
                       <span
+                        title={item.status === "error" ? statusLabel : undefined}
                         className={
                           item.status === "done"
                             ? "text-[#34C759]"
                             : item.status === "error"
-                              ? "text-[#F28B82] truncate"
+                              ? "text-[#F28B82] whitespace-normal break-words leading-snug"
                               : "text-inkMuted"
                         }
                       >

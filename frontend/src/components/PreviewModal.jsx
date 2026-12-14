@@ -9,7 +9,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, formatErrorMessage } from "../api/client";
 import FileIcon from "./FileIcon";
 import { formatBytes, getReadableType } from "../utils/format";
 
@@ -45,7 +45,7 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           if (active) setTextContent(content);
         })
         .catch((err) => {
-          if (active) setTextError(err.message || "Could not load file preview");
+          if (active) setTextError(formatErrorMessage(err, "Could not load file preview"));
         })
         .finally(() => {
           if (active) setTextLoading(false);
@@ -70,7 +70,7 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           }
         })
         .catch((err) => {
-          if (active) setPdfError(err.message || "Could not load document preview");
+          if (active) setPdfError(formatErrorMessage(err, "Could not load document preview"));
         })
         .finally(() => {
           if (active) setPdfLoading(false);

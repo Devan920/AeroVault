@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
 import httpx
 
@@ -24,7 +24,20 @@ class WebhookNode:
     index: int
     webhook_id: str
     url: str
+    query_params: tuple[tuple[str, str], ...] = ()
     cooldown_until: float = 0.0
+
+    def upload_url(self) -> str:
+        params = [(k, v) for k, v in self.query_params if k.lower() != "wait"]
+        params.append(("wait", "true"))
+        parts = urlsplit(self.url)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), urlencode(params), ""))
+
+    def message_url(self, message_id: str) -> str:
+        params = [(k, v) for k, v in self.query_params if k.lower() != "wait"]
+        parts = urlsplit(self.url)
+        base_path = f"{parts.path.rstrip('/')}/messages/{message_id}"
+        return urlunsplit((parts.scheme, parts.netloc, base_path, urlencode(params), ""))
 
 
 @dataclass
@@ -37,6 +50,16 @@ class UploadedChunkResult:
     url_expires_at: Optional[datetime]
     sha256: str
     size: int
+
+
+def _normalize_webhook_endpoint(raw_url: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    cleaned = raw_url.strip()
+    parts = urlsplit(cleaned)
+    base_url = urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+    query_params = tuple(
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=False) if k.lower() != "wait"
+    )
+    return base_url, query_params
 
 
 def extract_webhook_id(webhook_url: str) -> str:
@@ -81,17 +104,24 @@ class WebhookPool:
         self._nodes: list[WebhookNode] = []
         self._by_id: dict[str, WebhookNode] = {}
         for raw_url in webhook_urls:
-            clean_url = raw_url.strip().rstrip("/")
-            if not clean_url:
+            clean_raw = raw_url.strip()
+            if not clean_raw:
                 continue
-            wh_id = extract_webhook_id(clean_url)
-            node = WebhookNode(index=len(self._nodes), webhook_id=wh_id, url=clean_url)
+            base_url, query_params = _normalize_webhook_endpoint(clean_raw)
+            wh_id = extract_webhook_id(base_url)
+            node = WebhookNode(
+                index=len(self._nodes),
+                webhook_id=wh_id,
+                url=base_url,
+                query_params=query_params,
+            )
             self._nodes.append(node)
             self._by_id[wh_id] = node
 
+        effective_concurrency = 1 if len(self._nodes) <= 1 else max(1, max_concurrent_uploads)
         self._cursor = 0
         self._lock = asyncio.Lock()
-        self._upload_semaphore = asyncio.Semaphore(max(1, max_concurrent_uploads))
+        self._upload_semaphore = asyncio.Semaphore(effective_concurrency)
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(request_timeout, connect=20.0),
@@ -201,20 +231,21 @@ class WebhookPool:
         self,
         data: bytes,
         chunk_filename: str,
-        max_attempts: int = 6,
+        max_attempts: Optional[int] = None,
     ) -> UploadedChunkResult:
         if not self._nodes:
             raise WebhookConfigurationError(
                 "No storage webhook endpoints configured. Set DISCORD_WEBHOOKS in .env."
             )
 
+        attempts = max_attempts if max_attempts is not None else (10 if len(self._nodes) == 1 else 6)
         digest = hashlib.sha256(data).hexdigest()
         last_error: Optional[Exception] = None
 
         async with self._upload_semaphore:
-            for attempt in range(max_attempts):
+            for attempt in range(attempts):
                 node = await self._acquire_node()
-                upload_url = f"{node.url}?wait=true"
+                upload_url = node.upload_url()
                 try:
                     response = await self._client.post(
                         upload_url,
@@ -223,7 +254,11 @@ class WebhookPool:
                 except httpx.RequestError as exc:
                     last_error = exc
                     logger.warning(
-                        "Chunk upload network error on attempt %d: %s", attempt + 1, exc
+                        "Chunk upload network error on node %d attempt %d/%d: %s",
+                        node.index,
+                        attempt + 1,
+                        attempts,
+                        type(exc).__name__,
                     )
                     await asyncio.sleep(
                         min(0.35 * (2**attempt) + random.uniform(0.0, 0.2), 5.0)
@@ -234,15 +269,30 @@ class WebhookPool:
                     retry_after = self._extract_retry_after(response)
                     await self._mark_cooldown(node, retry_after)
                     last_error = UpstreamStorageError("Rate limited while storing file chunk")
-                    jitter = random.uniform(0.02, 0.12)
-                    await asyncio.sleep(
-                        min(retry_after, 2.0) + jitter if len(self._nodes) == 1 else jitter
+                    logger.warning(
+                        "Chunk upload rate-limited (429) on node %d attempt %d/%d; retry_after=%.2fs",
+                        node.index,
+                        attempt + 1,
+                        attempts,
+                        retry_after,
                     )
+                    jitter = random.uniform(0.02, 0.12)
+                    if len(self._nodes) == 1:
+                        await asyncio.sleep(min(retry_after, 15.0) + jitter)
+                    else:
+                        await asyncio.sleep(jitter)
                     continue
 
                 if response.status_code >= 500:
                     last_error = UpstreamStorageError(
                         f"Upstream returned {response.status_code} during chunk upload"
+                    )
+                    logger.warning(
+                        "Upstream returned %d on node %d attempt %d/%d",
+                        response.status_code,
+                        node.index,
+                        attempt + 1,
+                        attempts,
                     )
                     await asyncio.sleep(
                         min(0.35 * (2**attempt) + random.uniform(0.0, 0.2), 5.0)
@@ -250,6 +300,11 @@ class WebhookPool:
                     continue
 
                 if response.status_code not in (200, 201):
+                    logger.error(
+                        "Storage node %d rejected chunk upload (status=%d)",
+                        node.index,
+                        response.status_code,
+                    )
                     raise UpstreamStorageError(
                         f"Storage node rejected chunk upload (status {response.status_code})"
                     )
@@ -276,7 +331,7 @@ class WebhookPool:
                 )
 
         raise UpstreamStorageError(
-            f"Failed to store file chunk after {max_attempts} attempts: {last_error}"
+            f"Failed to store file chunk after {attempts} attempts: {last_error}"
         )
 
     async def refresh_chunk_url(
@@ -289,7 +344,7 @@ class WebhookPool:
         if node is None:
             return None
 
-        msg_url = f"{node.url}/messages/{message_id}"
+        msg_url = node.message_url(message_id)
         for attempt in range(3):
             try:
                 response = await self._client.get(msg_url)
@@ -327,7 +382,7 @@ class WebhookPool:
         if node is None:
             return
 
-        delete_url = f"{node.url}/messages/{message_id}"
+        delete_url = node.message_url(message_id)
         for _ in range(2):
             try:
                 response = await self._client.delete(delete_url)

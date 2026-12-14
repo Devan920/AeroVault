@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
-import { api, uploadFile } from "./api/client";
+import { api, formatErrorMessage, uploadFile } from "./api/client";
 import BottomNav from "./components/BottomNav";
 import Breadcrumbs from "./components/Breadcrumbs";
 import FileBrowser from "./components/FileBrowser";
@@ -71,7 +71,11 @@ export default function App() {
   }, []);
 
   const showToast = useCallback((message, tone = "info") => {
-    setToast({ id: Date.now(), message, tone });
+    const safeMessage =
+      typeof message === "string"
+        ? message
+        : formatErrorMessage(message, "Notice");
+    setToast({ id: Date.now(), message: safeMessage, tone });
   }, []);
 
   useEffect(() => {
@@ -126,7 +130,7 @@ export default function App() {
         setFiles(res.files);
       }
     } catch (err) {
-      showToast(err.message || "Failed to load drive", "error");
+      showToast(formatErrorMessage(err, "Failed to load drive"), "error");
     } finally {
       setLoadingDrive(false);
     }
@@ -261,6 +265,15 @@ export default function App() {
         })
         .catch((err) => {
           const isAbort = err?.name === "AbortError";
+          const readableError = isAbort
+            ? null
+            : formatErrorMessage(err, "Upload failed");
+          if (!isAbort) {
+            console.error(
+              `[AeroVault Upload Queue Error] file=${job.file?.name || "untitled"} status=${err?.status ?? "unknown"} message=${readableError}`
+            );
+            showToast(`${job.file?.name || "Upload"}: ${readableError}`, "error");
+          }
           setUploads((prev) =>
             prev.map((u) =>
               u.id === job.entryId
@@ -269,7 +282,7 @@ export default function App() {
                     status: isAbort ? "cancelled" : "error",
                     speedBytesPerSec: 0,
                     etaSeconds: 0,
-                    error: isAbort ? null : err.message || "Upload failed",
+                    error: readableError,
                   }
                 : u
             )
@@ -281,7 +294,7 @@ export default function App() {
           pumpUploadQueue();
         });
     }
-  }, [loadDriveData, loadStats]);
+  }, [loadDriveData, loadStats, showToast]);
 
   const enqueueUploads = useCallback(
     (fileList) => {
@@ -552,7 +565,7 @@ export default function App() {
 
         {toast && (
           <div
-            className={`fixed bottom-[calc(68px+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg text-xs font-medium bg-surfaceModal border shadow-xl max-w-[90vw] truncate ${
+            className={`fixed bottom-[calc(68px+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg text-xs font-medium bg-surfaceModal border shadow-xl max-w-[90vw] sm:max-w-md whitespace-normal break-words text-center ${
               toast.tone === "error"
                 ? "border-[#E5534B]/40 text-[#F28B82]"
                 : "border-hairline text-ink"

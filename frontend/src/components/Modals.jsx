@@ -8,7 +8,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, formatErrorMessage } from "../api/client";
 import { formatBytes } from "../utils/format";
 
 function ModalFrame({ title, icon: Icon, onClose, children }) {
@@ -76,7 +76,7 @@ export function NewFolderModal({ open, onClose, onCreate }) {
       await onCreate(name.trim());
       onClose();
     } catch (err) {
-      setError(err.message || "Could not create folder");
+      setError(formatErrorMessage(err, "Could not create folder"));
     } finally {
       setSubmitting(false);
     }
@@ -138,7 +138,7 @@ export function RenameModal({ target, onClose, onRename }) {
       await onRename(target.kind, target.item.id, name.trim());
       onClose();
     } catch (err) {
-      setError(err.message || "Could not rename item");
+      setError(formatErrorMessage(err, "Could not rename item"));
     } finally {
       setSubmitting(false);
     }
@@ -210,7 +210,7 @@ export function MoveModal({ target, onClose, onMove }) {
         setFolders(filtered);
       })
       .catch((err) => {
-        if (active) setError(err.message || "Failed to load folders");
+        if (active) setError(formatErrorMessage(err, "Failed to load folders"));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -229,7 +229,7 @@ export function MoveModal({ target, onClose, onMove }) {
       await onMove(target.kind, target.item.id, browseId);
       onClose();
     } catch (err) {
-      setError(err.message || "Unable to move item");
+      setError(formatErrorMessage(err, "Unable to move item"));
     } finally {
       setSubmitting(false);
     }
@@ -307,14 +307,22 @@ export function MoveModal({ target, onClose, onMove }) {
 
 export function DeleteConfirmModal({ target, onClose, onDelete }) {
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (target) setError("");
+  }, [target]);
 
   if (!target) return null;
 
   async function handleConfirm() {
     setSubmitting(true);
+    setError("");
     try {
       await onDelete(target.kind, target.item.id);
       onClose();
+    } catch (err) {
+      setError(formatErrorMessage(err, "Could not delete item"));
     } finally {
       setSubmitting(false);
     }
@@ -330,6 +338,7 @@ export function DeleteConfirmModal({ target, onClose, onDelete }) {
         Permanently delete <span className="font-medium text-ink">“{target.item.name}”</span>?
         {target.kind === "folder" && " All files and folders inside it will also be deleted."}
       </p>
+      {error && <div className="text-xs text-[#F28B82] mt-3">{error}</div>}
 
       <div className="flex justify-end gap-2 mt-5">
         <button

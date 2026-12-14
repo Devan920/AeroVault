@@ -20,6 +20,7 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
@@ -110,7 +111,7 @@ async def _read_chunk_payload(request: Request, max_bytes: int) -> bytes:
     content_type = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" in content_type:
         form = await request.form()
-        upload = form.get("chunk")
+        upload = form.get("chunk") or form.get("file")
         if upload is None or not hasattr(upload, "read"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -229,7 +230,14 @@ async def upload_file_chunk(
         url_expires_at=uploaded.url_expires_at,
     )
     db.add(db_chunk)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        schedule_remote_cleanup(
+            pool,
+            [(uploaded.webhook_id, uploaded.message_id, uploaded.webhook_index)],
+        )
 
     uploaded_count = int(
         await db.scalar(

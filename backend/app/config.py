@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 from functools import lru_cache
 from pathlib import Path
@@ -29,6 +30,7 @@ def _resolve_env_files() -> tuple[str, ...]:
         PROJECT_ROOT / ".env",
         Path(".env.txt"),
         Path(".env"),
+        Path("/etc/secrets/.env"),
     ]
     seen: set[Path] = set()
     existing: list[str] = []
@@ -56,7 +58,12 @@ class Settings(BaseSettings):
     )
     discord_webhook_urls: str = Field(
         default="",
-        validation_alias=AliasChoices("DISCORD_WEBHOOKS", "DISCORD_WEBHOOK_URLS"),
+        validation_alias=AliasChoices(
+            "DISCORD_WEBHOOKS",
+            "DISCORD_WEBHOOK_URLS",
+            "DISCORD_WEBHOOK",
+            "WEBHOOK_URLS",
+        ),
     )
     jwt_secret: str = Field(
         default="",
@@ -116,7 +123,7 @@ class Settings(BaseSettings):
 
     @property
     def webhook_urls(self) -> List[str]:
-        """Parse comma-separated, newline-separated, or JSON-array webhook URLs."""
+        """Parse comma-, semicolon-, newline-separated, or JSON-array webhook URLs."""
         raw = (self.discord_webhook_urls or "").strip()
         if not raw:
             return []
@@ -127,9 +134,9 @@ class Settings(BaseSettings):
                 parsed = json.loads(raw)
                 items = [str(item) for item in parsed] if isinstance(parsed, list) else [raw]
             except json.JSONDecodeError:
-                items = [part for line in raw.splitlines() for part in line.split(",")]
+                items = [part for part in re.split(r"[\r\n,;]+", raw)]
         else:
-            items = [part for line in raw.splitlines() for part in line.split(",")]
+            items = [part for part in re.split(r"[\r\n,;]+", raw)]
 
         seen: set[str] = set()
         cleaned: list[str] = []

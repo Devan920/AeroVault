@@ -5,10 +5,57 @@ const DEFAULT_HEADERS = {
   "X-Requested-With": "XMLHttpRequest",
 };
 
-function sanitizeErrorMessage(raw, status) {
-  const msg = String(raw || "");
-  if (!msg) return `Request failed (${status || "error"})`;
-  if (/discord|webhook|node|chunk|round[- ]?robin|message[_\s]?id|bot/i.test(msg)) {
+const BACKEND_LEAK_RE = /discord|webhook|node|chunk|round[- ]?robin|message[_\s]?id|bot/i;
+
+export function extractErrorDetail(raw) {
+  if (raw === null || raw === undefined) return "";
+  if (typeof raw === "string") return raw.trim();
+  if (typeof raw === "number" || typeof raw === "boolean") return String(raw);
+  if (raw instanceof Error) {
+    return extractErrorDetail(raw.detail ?? raw.message);
+  }
+  if (Array.isArray(raw)) {
+    const parts = raw
+      .map((item) => {
+        if (item && typeof item === "object") {
+          const loc = Array.isArray(item.loc)
+            ? item.loc
+                .filter((seg) => seg !== "body" && seg !== "query" && seg !== "path")
+                .join(".")
+            : "";
+          const msg = extractErrorDetail(
+            item.msg ?? item.message ?? item.detail ?? item.error
+          );
+          if (loc && msg) return `${loc}: ${msg}`;
+          if (msg) return msg;
+        }
+        return extractErrorDetail(item);
+      })
+      .filter(Boolean);
+    return [...new Set(parts)].join("; ");
+  }
+  if (typeof raw === "object") {
+    const nested = raw.detail ?? raw.message ?? raw.msg ?? raw.error;
+    if (nested !== undefined && nested !== raw) {
+      const formatted = extractErrorDetail(nested);
+      if (formatted) return formatted;
+    }
+    try {
+      const serialized = JSON.stringify(raw);
+      return serialized === "{}" ? "" : serialized;
+    } catch {
+      return "Unexpected error";
+    }
+  }
+  return "";
+}
+
+function sanitizeErrorMessage(raw, status, fallback = "") {
+  let msg = extractErrorDetail(raw).replace(/^Value error,\s*/i, "").trim();
+  if (!msg || msg === "[object Object]") {
+    msg = fallback || `Request failed (${status || "error"})`;
+  }
+  if (BACKEND_LEAK_RE.test(msg)) {
     if (status === 503) return "Cloud storage is temporarily unavailable.";
     if (status === 502) return "Cloud storage could not process this file right now.";
     return "An unexpected storage error occurred. Please try again.";
@@ -16,11 +63,46 @@ function sanitizeErrorMessage(raw, status) {
   return msg;
 }
 
+export function formatErrorMessage(errOrRaw, fallback = "Unexpected error") {
+  const status =
+    errOrRaw && typeof errOrRaw === "object" ? errOrRaw.status : undefined;
+  return sanitizeErrorMessage(errOrRaw, status, fallback);
+}
+
+function parseErrorPayload(rawText) {
+  if (!rawText) return { parsed: null, text: "" };
+  try {
+    return { parsed: JSON.parse(rawText), text: rawText };
+  } catch {
+    const trimmed = rawText.trim();
+    if (trimmed.startsWith("<")) {
+      return { parsed: null, text: "" };
+    }
+    return { parsed: null, text: trimmed.slice(0, 300) };
+  }
+}
+
 function buildHeaders(extra = {}) {
   return {
     ...DEFAULT_HEADERS,
     ...extra,
   };
+}
+
+function logApiError(tag, { method = "GET", path, status, parsed, rawText }) {
+  let bodySummary = "";
+  if (parsed !== null && parsed !== undefined) {
+    try {
+      bodySummary = JSON.stringify(parsed);
+    } catch {
+      bodySummary = extractErrorDetail(parsed);
+    }
+  } else if (rawText) {
+    bodySummary = String(rawText).trim().slice(0, 400);
+  }
+  console.error(
+    `${tag} ${method} ${path} status=${status}${bodySummary ? ` body=${bodySummary}` : ""}`
+  );
 }
 
 async function apiRequest(path, options = {}) {
@@ -39,19 +121,30 @@ async function apiRequest(path, options = {}) {
     return null;
   }
 
-  let data = null;
-  const contentType = response.headers.get("content-type") || "";
-  if (contentType.includes("application/json")) {
-    data = await response.json();
-  }
+  const rawText = await response.text();
+  const { parsed, text } = parseErrorPayload(rawText);
 
   if (!response.ok) {
-    const err = new Error(sanitizeErrorMessage(data?.detail, response.status));
+    logApiError("[AeroVault API Error]", {
+      method: options.method || "GET",
+      path,
+      status: response.status,
+      parsed,
+      rawText,
+    });
+    const rawDetail = parsed?.detail ?? parsed?.message ?? parsed?.error ?? parsed ?? text;
+    const message = sanitizeErrorMessage(
+      rawDetail,
+      response.status,
+      `Request failed (${response.status})`
+    );
+    const err = new Error(message);
     err.status = response.status;
+    err.detail = parsed?.detail ?? rawDetail;
     throw err;
   }
 
-  return data;
+  return parsed;
 }
 
 export const api = {
@@ -100,7 +193,24 @@ export const api = {
       credentials: "include",
       headers: buildHeaders(),
     });
-    if (!response.ok) throw new Error("Failed to load file preview");
+    if (!response.ok) {
+      const rawText = await response.text().catch(() => "");
+      const { parsed, text } = parseErrorPayload(rawText);
+      logApiError("[AeroVault Preview Error]", {
+        method: "GET",
+        path: `/api/files/${fileId}/content`,
+        status: response.status,
+        parsed,
+        rawText,
+      });
+      throw new Error(
+        sanitizeErrorMessage(
+          parsed?.detail ?? parsed?.message ?? text,
+          response.status,
+          "Failed to load file preview"
+        )
+      );
+    }
     return response.text();
   },
 
@@ -109,7 +219,24 @@ export const api = {
       credentials: "include",
       headers: buildHeaders(),
     });
-    if (!response.ok) throw new Error("Failed to load document preview");
+    if (!response.ok) {
+      const rawText = await response.text().catch(() => "");
+      const { parsed, text } = parseErrorPayload(rawText);
+      logApiError("[AeroVault PDF Preview Error]", {
+        method: "GET",
+        path: `/api/files/${fileId}/content`,
+        status: response.status,
+        parsed,
+        rawText,
+      });
+      throw new Error(
+        sanitizeErrorMessage(
+          parsed?.detail ?? parsed?.message ?? text,
+          response.status,
+          "Failed to load document preview"
+        )
+      );
+    }
     const blob = await response.blob();
     return URL.createObjectURL(blob);
   },
@@ -152,23 +279,36 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
           resolve({});
         }
       } else {
-        let detail = "";
-        try {
-          const parsed = JSON.parse(xhr.responseText);
-          if (parsed?.detail) detail = parsed.detail;
-        } catch {
-          // ignore
-        }
-        const err = new Error(
-          sanitizeErrorMessage(detail || `Upload failed (${xhr.status})`, xhr.status)
+        const { parsed, text } = parseErrorPayload(xhr.responseText || "");
+        logApiError("[AeroVault Upload Chunk Error]", {
+          method: "PUT",
+          path: `/api/files/uploads/${uploadId}/chunks/${partIndex}`,
+          status: xhr.status,
+          parsed,
+          rawText: xhr.responseText || "",
+        });
+        const rawDetail = parsed?.detail ?? parsed?.message ?? parsed?.error ?? parsed ?? text;
+        const message = sanitizeErrorMessage(
+          rawDetail,
+          xhr.status,
+          `Upload failed (${xhr.status})`
         );
+        const err = new Error(message);
         err.status = xhr.status;
+        err.detail = parsed?.detail ?? rawDetail;
         reject(err);
       }
     };
 
     xhr.onerror = () => {
       if (signal) signal.removeEventListener("abort", onAbort);
+      logApiError("[AeroVault Upload Chunk Network Error]", {
+        method: "PUT",
+        path: `/api/files/uploads/${uploadId}/chunks/${partIndex}`,
+        status: xhr.status || 0,
+        parsed: null,
+        rawText: "Network error",
+      });
       const err = new Error("Network error while uploading file");
       err.status = 0;
       reject(err);
@@ -318,6 +458,9 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
 
     return completedFile;
   } catch (err) {
+    console.error(
+      `[AeroVault Upload Failed] file=${file?.name || "untitled"} size=${file?.size ?? 0} status=${err?.status ?? "unknown"} detail=${extractErrorDetail(err?.detail ?? err?.message)}`
+    );
     try {
       await apiRequest(`/api/files/uploads/${uploadId}`, { method: "DELETE" });
     } catch {

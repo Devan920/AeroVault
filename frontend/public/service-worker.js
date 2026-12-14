@@ -1,4 +1,4 @@
-const CACHE_NAME = "aerovault-shell-v5";
+const CACHE_NAME = "aerovault-shell-v6";
 const SHELL_URLS = [
   "/",
   "/manifest.json",
