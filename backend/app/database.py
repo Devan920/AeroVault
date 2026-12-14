@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+from sqlalchemy import event
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from app.config import get_settings
+from app.models import Base
+
+
+def _prepare_sqlite_directory(database_url: str) -> None:
+    url = make_url(database_url)
+    if url.get_backend_name() == "sqlite" and url.database and url.database != ":memory:":
+        db_path = Path(url.database)
+        if not db_path.is_absolute():
+            db_path = Path.cwd() / db_path
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def create_engine_from_url(database_url: str) -> AsyncEngine:
+    _prepare_sqlite_directory(database_url)
+    is_sqlite = make_url(database_url).get_backend_name() == "sqlite"
+
+    engine_kwargs: dict = {
+        "echo": False,
+        "pool_pre_ping": not is_sqlite,
+    }
+    if is_sqlite:
+        engine_kwargs["connect_args"] = {"check_same_thread": False}
+
+    engine = create_async_engine(database_url, **engine_kwargs)
+
+    if is_sqlite:
+        @event.listens_for(engine.sync_engine, "connect")
+        def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            try:
+                cursor.execute("PRAGMA journal_mode=WAL")
+            except Exception:
+                pass
+            cursor.close()
+
+    return engine
+
+
+settings = get_settings()
+engine: AsyncEngine = create_engine_from_url(settings.async_database_url)
+async_session_factory = async_sessionmaker(
+    engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+)
+
+
+async def init_db(target_engine: AsyncEngine | None = None) -> None:
+    db_engine = target_engine or engine
+    async with db_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        if db_engine.dialect.name == "sqlite":
+            result = await conn.exec_driver_sql("PRAGMA table_info(file_chunks)")
+            cols = {row[1] for row in result.fetchall()}
+            if cols and "webhook_index" not in cols:
+                await conn.exec_driver_sql(
+                    "ALTER TABLE file_chunks ADD COLUMN webhook_index INTEGER NOT NULL DEFAULT 0"
+                )
+
+
+async def dispose_db(target_engine: AsyncEngine | None = None) -> None:
+    db_engine = target_engine or engine
+    await db_engine.dispose()
+
+
+async def get_db() -> AsyncIterator[AsyncSession]:
+    async with async_session_factory() as session:
+        yield session

@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+!.env.example
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+data
+*.db
+frontend/node_modules
+frontend/dist
+backend/tests
+android-app
+start_cloud.bat

@@ -1,0 +1,9 @@
+{
+  "appId": "com.devu.discordcloud",
+  "appName": "MyCloud",
+  "webDir": "www",
+  "server": {
+    "url": "https://php-apr-lecture-arbitrary.trycloudflare.com",
+    "cleartext": false
+  }
+}

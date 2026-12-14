@@ -1,0 +1,45 @@
+# Environment & secrets
+.env
+.env.*
+.env.txt
+!.env.example
+
+# Local SQLite database & runtime data
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+*.log
+
+# Capacitor Android wrapper & Gradle build outputs
+android-app/node_modules/
+android-app/android/.gradle/
+android-app/android/build/
+android-app/android/app/build/
+android-app/android/capacitor-cordova-android-plugins/build/
+android-app/android/local.properties
+android-app/android/.idea/
+android-app/android/*.iml
+*.apk
+*.aab
+*.ap_
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
