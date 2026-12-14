@@ -6,6 +6,7 @@ from typing import List, Optional
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -33,6 +34,37 @@ class Base(DeclarativeBase):
     pass
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    email: Mapped[str] = mapped_column(
+        String(255), nullable=False, unique=True, index=True
+    )
+    username: Mapped[str] = mapped_column(String(100), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="user")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    folders: Mapped[List["Folder"]] = relationship(
+        "Folder",
+        back_populates="owner",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    files: Mapped[List["FileRecord"]] = relationship(
+        "FileRecord",
+        back_populates="owner",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
 class Folder(Base):
     __tablename__ = "folders"
 
@@ -46,6 +78,12 @@ class Folder(Base):
         nullable=True,
         index=True,
     )
+    owner_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
@@ -53,6 +91,7 @@ class Folder(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="folders")
     children: Mapped[List["Folder"]] = relationship(
         "Folder",
         cascade="all, delete-orphan",
@@ -83,6 +122,12 @@ class FileRecord(Base):
         nullable=True,
         index=True,
     )
+    owner_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="uploading", index=True
     )
@@ -95,6 +140,7 @@ class FileRecord(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    owner: Mapped[Optional["User"]] = relationship("User", back_populates="files")
     folder: Mapped[Optional["Folder"]] = relationship("Folder", back_populates="files")
     chunks: Mapped[List["FileChunk"]] = relationship(
         "FileChunk",

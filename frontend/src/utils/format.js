@@ -7,9 +7,21 @@ export function formatBytes(bytes) {
   return `${value.toFixed(digits)} ${units[exponent]}`;
 }
 
-export function formatSpeed(bytesPerSecond) {
-  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
-  return `${formatBytes(bytesPerSecond)}/s`;
+export function formatSpeed(bytesPerSec) {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "";
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+export function formatEta(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const total = Math.ceil(seconds);
+  if (total < 60) return `${total}s left`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s left` : `${mins}m left`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hrs}h ${remMins}m left`;
 }
 
 export function formatDate(isoString) {
@@ -44,5 +56,5 @@ export function getReadableType(previewKind, filename) {
   if (previewKind === "audio") return ext ? `${ext} Audio` : "Audio";
   if (previewKind === "pdf") return "PDF Document";
   if (previewKind === "text") return ext ? `${ext} File` : "Text Document";
-  return ext ? `${ext} File` : "Binary File";
+  return ext ? `${ext} File` : "File";
 }

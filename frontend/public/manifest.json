@@ -1,13 +1,13 @@
 {
-  "name": "MyCloud",
-  "short_name": "MyCloud",
-  "description": "Personal dark-mode cloud storage",
+  "name": "AeroVault",
+  "short_name": "AeroVault",
+  "description": "Personal cloud storage",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#070b14",
-  "theme_color": "#070b14",
+  "background_color": "#0B0C0E",
+  "theme_color": "#0B0C0E",
   "icons": [
     {
       "src": "/icons/icon-192.png",

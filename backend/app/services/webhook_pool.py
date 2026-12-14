@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import random
 import re
 import time
 from collections.abc import AsyncIterator
@@ -67,17 +68,19 @@ class UpstreamStorageError(RuntimeError):
 
 
 class WebhookPool:
-    """Manages round-robin rotation, cooldown tracking, upload, refresh, and streaming."""
+    """Manages round-robin rotation, concurrent upload semaphore, cooldowns, and streaming."""
 
     def __init__(
         self,
         webhook_urls: list[str],
         request_timeout: float = 120.0,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        client: Optional[httpx.AsyncClient] = None,
+        max_concurrent_uploads: int = 8,
     ) -> None:
         self._nodes: list[WebhookNode] = []
         self._by_id: dict[str, WebhookNode] = {}
-        for idx, raw_url in enumerate(webhook_urls):
+        for raw_url in webhook_urls:
             clean_url = raw_url.strip().rstrip("/")
             if not clean_url:
                 continue
@@ -88,10 +91,16 @@ class WebhookPool:
 
         self._cursor = 0
         self._lock = asyncio.Lock()
-        self._client = httpx.AsyncClient(
+        self._upload_semaphore = asyncio.Semaphore(max(1, max_concurrent_uploads))
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(request_timeout, connect=20.0),
             follow_redirects=True,
-            limits=httpx.Limits(max_connections=64, max_keepalive_connections=20),
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=40,
+                keepalive_expiry=60.0,
+            ),
             transport=transport,
         )
 
@@ -104,7 +113,8 @@ class WebhookPool:
         return len(self._nodes)
 
     async def close(self) -> None:
-        await self._client.aclose()
+        if self._owns_client:
+            await self._client.aclose()
 
     def get_node(
         self,
@@ -173,6 +183,10 @@ class WebhookPool:
             pass
         return default
 
+    async def _mark_cooldown(self, node: WebhookNode, delay: float) -> None:
+        async with self._lock:
+            node.cooldown_until = max(node.cooldown_until, time.monotonic() + delay)
+
     def _apply_rate_limit_headers(self, node: WebhookNode, response: httpx.Response) -> None:
         remaining = response.headers.get("x-ratelimit-remaining")
         reset_after = response.headers.get("x-ratelimit-reset-after")
@@ -187,7 +201,7 @@ class WebhookPool:
         self,
         data: bytes,
         chunk_filename: str,
-        max_attempts: int = 5,
+        max_attempts: int = 6,
     ) -> UploadedChunkResult:
         if not self._nodes:
             raise WebhookConfigurationError(
@@ -197,57 +211,69 @@ class WebhookPool:
         digest = hashlib.sha256(data).hexdigest()
         last_error: Optional[Exception] = None
 
-        for attempt in range(max_attempts):
-            node = await self._acquire_node()
-            upload_url = f"{node.url}?wait=true"
-            try:
-                response = await self._client.post(
-                    upload_url,
-                    files={"files[0]": (chunk_filename, data, "application/octet-stream")},
+        async with self._upload_semaphore:
+            for attempt in range(max_attempts):
+                node = await self._acquire_node()
+                upload_url = f"{node.url}?wait=true"
+                try:
+                    response = await self._client.post(
+                        upload_url,
+                        files={"files[0]": (chunk_filename, data, "application/octet-stream")},
+                    )
+                except httpx.RequestError as exc:
+                    last_error = exc
+                    logger.warning(
+                        "Chunk upload network error on attempt %d: %s", attempt + 1, exc
+                    )
+                    await asyncio.sleep(
+                        min(0.35 * (2**attempt) + random.uniform(0.0, 0.2), 5.0)
+                    )
+                    continue
+
+                if response.status_code == 429:
+                    retry_after = self._extract_retry_after(response)
+                    await self._mark_cooldown(node, retry_after)
+                    last_error = UpstreamStorageError("Rate limited while storing file chunk")
+                    jitter = random.uniform(0.02, 0.12)
+                    await asyncio.sleep(
+                        min(retry_after, 2.0) + jitter if len(self._nodes) == 1 else jitter
+                    )
+                    continue
+
+                if response.status_code >= 500:
+                    last_error = UpstreamStorageError(
+                        f"Upstream returned {response.status_code} during chunk upload"
+                    )
+                    await asyncio.sleep(
+                        min(0.35 * (2**attempt) + random.uniform(0.0, 0.2), 5.0)
+                    )
+                    continue
+
+                if response.status_code not in (200, 201):
+                    raise UpstreamStorageError(
+                        f"Storage node rejected chunk upload (status {response.status_code})"
+                    )
+
+                self._apply_rate_limit_headers(node, response)
+                payload = response.json()
+                attachments = payload.get("attachments") or []
+                if not attachments:
+                    raise UpstreamStorageError(
+                        "Storage node response did not include attachment metadata"
+                    )
+
+                att = attachments[0]
+                att_url = str(att["url"])
+                return UploadedChunkResult(
+                    webhook_index=node.index,
+                    webhook_id=str(payload.get("webhook_id") or node.webhook_id),
+                    message_id=str(payload["id"]),
+                    attachment_id=str(att["id"]) if att.get("id") is not None else None,
+                    attachment_url=att_url,
+                    url_expires_at=parse_url_expiry(att_url),
+                    sha256=digest,
+                    size=len(data),
                 )
-            except httpx.RequestError as exc:
-                last_error = exc
-                logger.warning("Chunk upload network error on attempt %d: %s", attempt + 1, exc)
-                await asyncio.sleep(min(0.4 * (2**attempt), 5.0))
-                continue
-
-            if response.status_code == 429:
-                retry_after = self._extract_retry_after(response)
-                node.cooldown_until = time.monotonic() + retry_after
-                last_error = UpstreamStorageError("Rate limited while storing file chunk")
-                await asyncio.sleep(min(retry_after, 2.0) if len(self._nodes) == 1 else 0.05)
-                continue
-
-            if response.status_code >= 500:
-                last_error = UpstreamStorageError(
-                    f"Upstream returned {response.status_code} during chunk upload"
-                )
-                await asyncio.sleep(min(0.4 * (2**attempt), 5.0))
-                continue
-
-            if response.status_code not in (200, 201):
-                raise UpstreamStorageError(
-                    f"Storage node rejected chunk upload (status {response.status_code})"
-                )
-
-            self._apply_rate_limit_headers(node, response)
-            payload = response.json()
-            attachments = payload.get("attachments") or []
-            if not attachments:
-                raise UpstreamStorageError("Storage node response did not include attachment metadata")
-
-            att = attachments[0]
-            att_url = str(att["url"])
-            return UploadedChunkResult(
-                webhook_index=node.index,
-                webhook_id=str(payload.get("webhook_id") or node.webhook_id),
-                message_id=str(payload["id"]),
-                attachment_id=str(att["id"]) if att.get("id") is not None else None,
-                attachment_url=att_url,
-                url_expires_at=parse_url_expiry(att_url),
-                sha256=digest,
-                size=len(data),
-            )
 
         raise UpstreamStorageError(
             f"Failed to store file chunk after {max_attempts} attempts: {last_error}"

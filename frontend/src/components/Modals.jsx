@@ -1,6 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { Folder, FolderPlus, HardDrive, Pencil, Trash2, X } from "lucide-react";
+import {
+  Cloud,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  LogOut,
+  Pencil,
+  Trash2,
+  X,
+} from "lucide-react";
 import { api } from "../api/client";
+import { formatBytes } from "../utils/format";
 
 function ModalFrame({ title, icon: Icon, onClose, children }) {
   useEffect(() => {
@@ -14,27 +24,28 @@ function ModalFrame({ title, icon: Icon, onClose, children }) {
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md aero-glass rounded-3xl p-6 shadow-2xl"
+        className="w-full max-w-md bg-surfaceModal border border-hairline rounded-xl p-5 shadow-2xl"
       >
-        <div className="flex items-center justify-between mb-5">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <div className="flex items-center gap-2.5 min-w-0">
             {Icon && (
-              <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/25 flex items-center justify-center">
-                <Icon className="w-4 h-4 text-sky-300" />
+              <div className="w-8 h-8 rounded-lg bg-surfaceHover border border-hairline flex items-center justify-center shrink-0">
+                <Icon className="w-4 h-4 text-inkMuted" strokeWidth={1.5} />
               </div>
             )}
-            <h3 className="text-base font-semibold text-white">{title}</h3>
+            <h3 className="text-sm font-semibold text-ink truncate">{title}</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+            aria-label="Close modal"
+            className="w-10 h-10 -mr-1.5 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors duration-150 shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
         {children}
@@ -79,23 +90,23 @@ export function NewFolderModal({ open, onClose, onCreate }) {
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Untitled folder"
+          placeholder="Folder name"
           autoFocus
-          className="w-full bg-slate-950/65 border border-white/10 focus:border-sky-400/60 focus:ring-2 focus:ring-sky-400/20 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+          className="w-full h-11 bg-canvas border border-hairline focus:border-accent rounded-lg px-3.5 text-base sm:text-sm text-ink placeholder:text-inkSubtle outline-none"
         />
-        {error && <div className="text-xs text-rose-300">{error}</div>}
-        <div className="flex justify-end gap-2 pt-1">
+        {error && <div className="text-xs text-[#F28B82]">{error}</div>}
+        <div className="flex justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-medium rounded-xl text-slate-300 hover:bg-white/10 transition"
+            className="min-h-[40px] px-4 text-xs font-medium rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!name.trim() || submitting}
-            className="px-4 py-2 text-xs font-medium rounded-xl aero-pill-btn text-white disabled:opacity-50"
+            className="min-h-[40px] px-4 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white transition-colors disabled:opacity-50"
           >
             {submitting ? "Creating..." : "Create"}
           </button>
@@ -146,21 +157,21 @@ export function RenameModal({ target, onClose, onRename }) {
           value={name}
           onChange={(e) => setName(e.target.value)}
           autoFocus
-          className="w-full bg-slate-950/65 border border-white/10 focus:border-sky-400/60 focus:ring-2 focus:ring-sky-400/20 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+          className="w-full h-11 bg-canvas border border-hairline focus:border-accent rounded-lg px-3.5 text-base sm:text-sm text-ink outline-none"
         />
-        {error && <div className="text-xs text-rose-300">{error}</div>}
-        <div className="flex justify-end gap-2 pt-1">
+        {error && <div className="text-xs text-[#F28B82]">{error}</div>}
+        <div className="flex justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-medium rounded-xl text-slate-300 hover:bg-white/10 transition"
+            className="min-h-[40px] px-4 text-xs font-medium rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!name.trim() || submitting}
-            className="px-4 py-2 text-xs font-medium rounded-xl aero-pill-btn text-white disabled:opacity-50"
+            className="min-h-[40px] px-4 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white transition-colors disabled:opacity-50"
           >
             {submitting ? "Saving..." : "Save"}
           </button>
@@ -228,15 +239,15 @@ export function MoveModal({ target, onClose, onMove }) {
   return (
     <ModalFrame title={`Move "${target.item.name}"`} icon={HardDrive} onClose={onClose}>
       <div className="space-y-3">
-        <div className="flex items-center flex-wrap gap-1 text-xs text-slate-400">
+        <div className="flex items-center flex-wrap gap-1 text-xs text-inkMuted">
           {breadcrumbs.map((b, idx) => (
             <React.Fragment key={b.id ?? `mroot-${idx}`}>
-              {idx > 0 && <span>/</span>}
+              {idx > 0 && <span className="text-inkSubtle">/</span>}
               <button
                 type="button"
                 onClick={() => setBrowseId(b.id)}
-                className={`px-1.5 py-0.5 rounded hover:bg-white/10 ${
-                  idx === breadcrumbs.length - 1 ? "text-sky-300 font-medium" : "text-slate-300"
+                className={`px-1.5 py-1 rounded hover:bg-surfaceHover ${
+                  idx === breadcrumbs.length - 1 ? "text-accent font-medium" : "text-inkMuted"
                 }`}
               >
                 {b.name}
@@ -245,13 +256,13 @@ export function MoveModal({ target, onClose, onMove }) {
           ))}
         </div>
 
-        <div className="h-52 overflow-y-auto rounded-2xl bg-slate-950/60 border border-white/10 p-2 space-y-1">
+        <div className="h-52 overflow-y-auto rounded-lg bg-canvas border border-hairline p-1.5 space-y-0.5">
           {loading ? (
-            <div className="text-xs text-slate-400 p-4 text-center">Loading folders...</div>
+            <div className="text-xs text-inkMuted p-4 text-center">Loading folders...</div>
           ) : folders.length === 0 ? (
-            <div className="text-xs text-slate-500 p-4 text-center">
-              No subfolders here. Click Move Here to place inside{" "}
-              <span className="text-slate-300">
+            <div className="text-xs text-inkMuted p-4 text-center">
+              No subfolders here. Select Move here to place in{" "}
+              <span className="text-ink">
                 {breadcrumbs[breadcrumbs.length - 1]?.name || "My Drive"}
               </span>
               .
@@ -262,22 +273,22 @@ export function MoveModal({ target, onClose, onMove }) {
                 key={folder.id}
                 type="button"
                 onClick={() => setBrowseId(folder.id)}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs text-slate-200 hover:bg-white/10 transition"
+                className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-xs text-ink hover:bg-surfaceHover transition-colors"
               >
-                <Folder className="w-4 h-4 text-sky-300" />
+                <Folder className="w-4 h-4 text-accent shrink-0" strokeWidth={1.65} />
                 <span className="truncate">{folder.name}</span>
               </button>
             ))
           )}
         </div>
 
-        {error && <div className="text-xs text-rose-300">{error}</div>}
+        {error && <div className="text-xs text-[#F28B82]">{error}</div>}
 
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-medium rounded-xl text-slate-300 hover:bg-white/10 transition"
+            className="min-h-[40px] px-4 text-xs font-medium rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors"
           >
             Cancel
           </button>
@@ -285,7 +296,7 @@ export function MoveModal({ target, onClose, onMove }) {
             type="button"
             onClick={handleConfirmMove}
             disabled={submitting}
-            className="px-4 py-2 text-xs font-medium rounded-xl aero-pill-btn text-white disabled:opacity-50"
+            className="min-h-[40px] px-4 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white transition-colors disabled:opacity-50"
           >
             {submitting ? "Moving..." : "Move here"}
           </button>
@@ -316,18 +327,16 @@ export function DeleteConfirmModal({ target, onClose, onDelete }) {
       icon={Trash2}
       onClose={onClose}
     >
-      <p className="text-sm text-slate-300 leading-relaxed">
-        Are you sure you want to permanently delete{" "}
-        <span className="font-semibold text-white">“{target.item.name}”</span>?
-        {target.kind === "folder" &&
-          " All nested folders and files inside it will also be deleted."}
+      <p className="text-sm text-inkMuted leading-relaxed">
+        Permanently delete <span className="font-medium text-ink">“{target.item.name}”</span>?
+        {target.kind === "folder" && " All files and folders inside it will also be deleted."}
       </p>
 
-      <div className="flex justify-end gap-2 mt-6">
+      <div className="flex justify-end gap-2 mt-5">
         <button
           type="button"
           onClick={onClose}
-          className="px-4 py-2 text-xs font-medium rounded-xl text-slate-300 hover:bg-white/10 transition"
+          className="min-h-[40px] px-4 text-xs font-medium rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors"
         >
           Cancel
         </button>
@@ -335,10 +344,80 @@ export function DeleteConfirmModal({ target, onClose, onDelete }) {
           type="button"
           onClick={handleConfirm}
           disabled={submitting}
-          className="px-4 py-2 text-xs font-medium rounded-xl bg-rose-500/85 hover:bg-rose-500 text-white transition disabled:opacity-50"
+          className="min-h-[40px] px-4 text-xs font-medium rounded-lg bg-[#E5534B] hover:bg-[#D14840] text-white transition-colors disabled:opacity-50"
         >
           {submitting ? "Deleting..." : "Delete"}
         </button>
+      </div>
+    </ModalFrame>
+  );
+}
+
+export function StorageModal({ open, user, stats, onClose, onLogout, onRefresh }) {
+  if (!open) return null;
+  const totalBytes = stats?.total_bytes || 0;
+
+  return (
+    <ModalFrame title="Cloud Storage" icon={Cloud} onClose={onClose}>
+      <div className="space-y-4">
+        {user && (
+          <div className="bg-canvas border border-hairline rounded-lg px-3.5 py-2.5 min-w-0">
+            <div className="text-xs font-medium text-ink truncate">{user.username}</div>
+            <div className="text-[11px] text-inkMuted truncate">{user.email}</div>
+          </div>
+        )}
+
+        <div className="bg-canvas border border-hairline rounded-lg p-3.5">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs text-inkMuted">Used space</span>
+            <span className="inline-flex items-center gap-1.5 text-xs text-inkMuted">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#34C759]" />
+              Active
+            </span>
+          </div>
+          <div className="text-lg font-semibold text-ink mb-2.5">
+            {formatBytes(totalBytes)}
+          </div>
+          <div className="h-1.5 rounded-full bg-hairline overflow-hidden mb-2.5">
+            <div
+              style={{ width: totalBytes > 0 ? "100%" : "0%" }}
+              className="h-full bg-accent rounded-full"
+            />
+          </div>
+          <div className="flex items-center justify-between text-xs text-inkMuted">
+            <span>{stats?.total_files || 0} files</span>
+            <span>{stats?.total_folders || 0} folders</span>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onRefresh();
+              onClose();
+            }}
+            className="flex-1 min-h-[42px] px-3 text-xs font-medium rounded-lg bg-surface hover:bg-surfaceHover border border-hairline text-ink transition-colors duration-150"
+          >
+            Refresh drive
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onLogout();
+            }}
+            className="flex-1 min-h-[42px] px-3 text-xs font-medium rounded-lg bg-surface hover:bg-surfaceHover border border-hairline text-[#F28B82] flex items-center justify-center gap-1.5 transition-colors duration-150"
+          >
+            <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>Sign out</span>
+          </button>
+        </div>
+
+        <div className="pt-2 border-t border-hairline flex items-center justify-between text-[11px] text-inkSubtle">
+          <span>AeroVault • Built by Devanarayanan</span>
+          <span className="font-mono">v2.0</span>
+        </div>
       </div>
     </ModalFrame>
   );

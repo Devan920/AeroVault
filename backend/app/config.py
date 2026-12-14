@@ -1,14 +1,26 @@
 from __future__ import annotations
 
 import json
+import logging
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import List
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+logger = logging.getLogger(__name__)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+WEAK_JWT_SECRETS = {
+    "",
+    "replace-with-a-long-random-secret-key",
+    "dev-secret-change-in-production-please",
+    "changeme",
+    "secret",
+}
 
 
 def _resolve_env_files() -> tuple[str, ...]:
@@ -38,30 +50,69 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
+    environment: str = Field(
+        default="development",
+        validation_alias=AliasChoices("ENVIRONMENT", "ENV"),
+    )
     discord_webhook_urls: str = Field(
         default="",
         validation_alias=AliasChoices("DISCORD_WEBHOOKS", "DISCORD_WEBHOOK_URLS"),
     )
-    auth_password: str = Field(
-        default="change-me-1234",
-        validation_alias=AliasChoices("ADMIN_PASSWORD", "AUTH_PASSWORD"),
-    )
     jwt_secret: str = Field(
-        default="dev-secret-change-in-production-please",
+        default="",
         validation_alias=AliasChoices("JWT_SECRET"),
     )
     jwt_algorithm: str = "HS256"
     jwt_expire_hours: int = 168
 
+    allow_registration: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ALLOW_REGISTRATION"),
+    )
+
     database_url: str = "sqlite+aiosqlite:///./data/drive.db"
     chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB
-    max_upload_file_bytes: int = 5 * 1024 * 1024 * 1024  # 5 GiB
+    max_upload_file_bytes: int = Field(
+        default=5 * 1024 * 1024 * 1024,  # 5 GiB
+        validation_alias=AliasChoices("MAX_UPLOAD_FILE_BYTES"),
+    )
 
     host: str = "0.0.0.0"
     port: int = 8000
     static_dir: str = ""
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    allowed_origins: str = Field(
+        default=(
+            "https://desktop-k9ggiuq.tailad05a7.ts.net,"
+            "http://localhost:5173,http://127.0.0.1:5173,"
+            "http://localhost:8000,http://127.0.0.1:8000"
+        ),
+        validation_alias=AliasChoices("ALLOWED_ORIGINS", "CORS_ORIGINS"),
+    )
     discord_request_timeout: float = 120.0
+
+    _ephemeral_jwt_secret: str = PrivateAttr(default="")
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() in {"production", "prod"}
+
+    def get_signing_key(self) -> str:
+        """Return configured JWT_SECRET or raise in production if missing/weak."""
+        raw = (self.jwt_secret or "").strip()
+        if raw and raw.lower() not in WEAK_JWT_SECRETS and len(raw) >= 16:
+            return raw
+
+        if self.is_production:
+            raise RuntimeError(
+                "JWT_SECRET must be set to a strong random secret (at least 16 characters) when ENVIRONMENT=production."
+            )
+
+        if not self._ephemeral_jwt_secret:
+            logger.warning(
+                "JWT_SECRET is missing or weak; generating an ephemeral signing key for this process. Set a strong JWT_SECRET in .env."
+            )
+            self._ephemeral_jwt_secret = secrets.token_hex(32)
+        return self._ephemeral_jwt_secret
 
     @property
     def webhook_urls(self) -> List[str]:
@@ -103,7 +154,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]
 
     @property
     def resolved_static_dir(self) -> Path | None:

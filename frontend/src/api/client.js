@@ -1,12 +1,71 @@
+const TOKEN_KEY = "aerovault_access_token";
+const PART_CONCURRENCY = 4;
+const PART_MAX_RETRIES = 2;
+
 const DEFAULT_HEADERS = {
   "X-Requested-With": "XMLHttpRequest",
 };
 
-async function apiRequest(path, options = {}) {
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = fn;
+}
+
+export function getStoredToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredToken(token) {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearStoredToken() {
+  setStoredToken("");
+}
+
+function handleUnauthorized() {
+  clearStoredToken();
+  if (unauthorizedHandler) unauthorizedHandler();
+}
+
+function sanitizeErrorMessage(raw, status) {
+  const msg = String(raw || "");
+  if (!msg) return `Request failed (${status || "error"})`;
+  if (/discord|webhook|node|chunk|round[- ]?robin|message[_\s]?id|bot/i.test(msg)) {
+    if (status === 503) return "Cloud storage is temporarily unavailable.";
+    if (status === 502) return "Cloud storage could not process this file right now.";
+    return "An unexpected storage error occurred. Please try again.";
+  }
+  return msg;
+}
+
+function buildAuthHeaders(extra = {}) {
   const headers = {
     ...DEFAULT_HEADERS,
-    ...(options.headers || {}),
+    ...extra,
   };
+  const token = getStoredToken();
+  if (token && !headers.Authorization) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function apiRequest(path, options = {}, { skipAuthRedirect = false } = {}) {
+  const headers = buildAuthHeaders(options.headers || {});
   if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
@@ -16,6 +75,10 @@ async function apiRequest(path, options = {}) {
     ...options,
     headers,
   });
+
+  if (response.status === 401 && !skipAuthRedirect) {
+    handleUnauthorized();
+  }
 
   if (response.status === 204) {
     return null;
@@ -28,7 +91,7 @@ async function apiRequest(path, options = {}) {
   }
 
   if (!response.ok) {
-    const err = new Error(data?.detail || `Request failed (${response.status})`);
+    const err = new Error(sanitizeErrorMessage(data?.detail, response.status));
     err.status = response.status;
     throw err;
   }
@@ -37,13 +100,43 @@ async function apiRequest(path, options = {}) {
 }
 
 export const api = {
-  checkSession: () => apiRequest("/api/auth/session"),
-  login: (password) =>
-    apiRequest("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ password }),
-    }),
-  logout: () => apiRequest("/api/auth/logout", { method: "POST" }),
+  getAuthConfig: () => apiRequest("/api/auth/config", {}, { skipAuthRedirect: true }),
+
+  register: async ({ email, username, password }) => {
+    const res = await apiRequest(
+      "/api/auth/register",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, username, password }),
+      },
+      { skipAuthRedirect: true }
+    );
+    if (res?.access_token) setStoredToken(res.access_token);
+    return res;
+  },
+
+  login: async ({ email, password }) => {
+    const res = await apiRequest(
+      "/api/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      },
+      { skipAuthRedirect: true }
+    );
+    if (res?.access_token) setStoredToken(res.access_token);
+    return res;
+  },
+
+  getMe: () => apiRequest("/api/auth/me", {}, { skipAuthRedirect: true }),
+
+  logout: async () => {
+    try {
+      await apiRequest("/api/auth/logout", { method: "POST" }, { skipAuthRedirect: true });
+    } finally {
+      clearStoredToken();
+    }
+  },
 
   listDrive: ({ folderId = null, view = "browse", sortBy = "name", sortOrder = "asc" } = {}) => {
     const params = new URLSearchParams({ view, sort_by: sortBy, sort_order: sortOrder });
@@ -88,14 +181,26 @@ export const api = {
   fetchTextPreview: async (fileId) => {
     const response = await fetch(`/api/files/${fileId}/content`, {
       credentials: "include",
-      headers: { ...DEFAULT_HEADERS },
+      headers: buildAuthHeaders(),
     });
+    if (response.status === 401) handleUnauthorized();
     if (!response.ok) throw new Error("Failed to load file preview");
     return response.text();
   },
+
+  fetchPdfBlobUrl: async (fileId) => {
+    const response = await fetch(`/api/files/${fileId}/content`, {
+      credentials: "include",
+      headers: buildAuthHeaders(),
+    });
+    if (response.status === 401) handleUnauthorized();
+    if (!response.ok) throw new Error("Failed to load document preview");
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
+  },
 };
 
-function sendChunkWithProgress(uploadId, chunkIndex, chunkBlob, { signal, onChunkProgress }) {
+function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException("Upload cancelled", "AbortError"));
@@ -103,9 +208,14 @@ function sendChunkWithProgress(uploadId, chunkIndex, chunkBlob, { signal, onChun
     }
 
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `/api/files/uploads/${uploadId}/chunks/${chunkIndex}`, true);
+    xhr.open("PUT", `/api/files/uploads/${uploadId}/chunks/${partIndex}`, true);
     xhr.withCredentials = true;
     xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    const token = getStoredToken();
+    if (token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    }
 
     const onAbort = () => {
       xhr.abort();
@@ -117,13 +227,14 @@ function sendChunkWithProgress(uploadId, chunkIndex, chunkBlob, { signal, onChun
     }
 
     xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onChunkProgress) {
-        onChunkProgress(event.loaded, event.total);
+      if (event.lengthComputable && onPartProgress) {
+        onPartProgress(event.loaded, event.total);
       }
     };
 
     xhr.onload = () => {
       if (signal) signal.removeEventListener("abort", onAbort);
+      if (xhr.status === 401) handleUnauthorized();
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           resolve(JSON.parse(xhr.responseText));
@@ -131,14 +242,16 @@ function sendChunkWithProgress(uploadId, chunkIndex, chunkBlob, { signal, onChun
           resolve({});
         }
       } else {
-        let detail = `Chunk upload failed (${xhr.status})`;
+        let detail = "";
         try {
           const parsed = JSON.parse(xhr.responseText);
           if (parsed?.detail) detail = parsed.detail;
         } catch {
           // ignore
         }
-        const err = new Error(detail);
+        const err = new Error(
+          sanitizeErrorMessage(detail || `Upload failed (${xhr.status})`, xhr.status)
+        );
         err.status = xhr.status;
         reject(err);
       }
@@ -146,16 +259,36 @@ function sendChunkWithProgress(uploadId, chunkIndex, chunkBlob, { signal, onChun
 
     xhr.onerror = () => {
       if (signal) signal.removeEventListener("abort", onAbort);
-      reject(new Error("Network error while uploading chunk"));
+      const err = new Error("Network error while uploading file");
+      err.status = 0;
+      reject(err);
     };
 
-    const formData = new FormData();
-    formData.append("chunk", chunkBlob, `part_${chunkIndex}.bin`);
-    xhr.send(formData);
+    // Stream raw binary Blob directly without multipart FormData overhead.
+    xhr.send(partBlob);
   });
 }
 
-export async function uploadFileChunked(file, folderId = null, { signal, onProgress } = {}) {
+async function sendPartWithRetries(uploadId, partIndex, partBlob, opts) {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await sendPartOnce(uploadId, partIndex, partBlob, opts);
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      const retryable = !err?.status || err.status === 429 || err.status >= 500;
+      if (!retryable || attempt >= PART_MAX_RETRIES) {
+        throw err;
+      }
+      attempt += 1;
+      if (opts?.onResetProgress) opts.onResetProgress();
+      const delayMs = 250 * attempt + Math.random() * 180;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+}
+
+export async function uploadFile(file, folderId = null, { signal, onProgress } = {}) {
   const initData = await apiRequest("/api/files/uploads/init", {
     method: "POST",
     signal,
@@ -167,63 +300,95 @@ export async function uploadFileChunked(file, folderId = null, { signal, onProgr
     }),
   });
 
-  const { upload_id: uploadId, chunk_size: chunkSize, total_chunks: totalChunks } = initData;
+  const { upload_id: uploadId, chunk_size: partSize, total_chunks: totalParts } = initData;
   const startedAt = performance.now();
 
   if (onProgress) {
     onProgress({
-      uploadedChunks: 0,
-      totalChunks,
       uploadedBytes: 0,
       totalBytes: file.size,
-      percent: totalChunks === 0 ? 100 : 0,
+      percent: totalParts === 0 ? 100 : 0,
       speedBytesPerSec: 0,
+      etaSeconds: 0,
     });
   }
 
   try {
-    let completedBytes = 0;
+    if (totalParts > 0) {
+      const partLoaded = new Array(totalParts).fill(0);
+      let nextIndex = 0;
+      let lastSampleTime = startedAt;
+      let lastSampleBytes = 0;
+      let emaSpeed = 0;
 
-    for (let index = 0; index < totalChunks; index++) {
-      if (signal?.aborted) {
-        throw new DOMException("Upload cancelled", "AbortError");
-      }
+      const emitProgress = (force = false) => {
+        if (!onProgress) return;
+        const now = performance.now();
+        const totalLoaded = Math.min(
+          file.size,
+          partLoaded.reduce((acc, v) => acc + v, 0)
+        );
+        const dt = (now - lastSampleTime) / 1000;
+        if (!force && dt < 0.12) return;
 
-      const start = index * chunkSize;
-      const end = Math.min(file.size, start + chunkSize);
-      const blob = file.slice(start, end);
+        if (dt >= 0.12) {
+          const deltaBytes = Math.max(0, totalLoaded - lastSampleBytes);
+          const instantSpeed = deltaBytes / dt;
+          emaSpeed = emaSpeed > 0 ? emaSpeed * 0.72 + instantSpeed * 0.28 : instantSpeed;
+          lastSampleTime = now;
+          lastSampleBytes = totalLoaded;
+        } else {
+          const totalElapsed = Math.max(0.1, (now - startedAt) / 1000);
+          emaSpeed = totalLoaded / totalElapsed;
+        }
 
-      await sendChunkWithProgress(uploadId, index, blob, {
-        signal,
-        onChunkProgress: (loaded) => {
-          if (!onProgress) return;
-          const totalLoaded = Math.min(file.size, completedBytes + loaded);
-          const elapsed = Math.max(0.1, (performance.now() - startedAt) / 1000);
-          onProgress({
-            uploadedChunks: index,
-            activeChunk: index + 1,
-            totalChunks,
-            uploadedBytes: totalLoaded,
-            totalBytes: file.size,
-            percent: file.size > 0 ? Math.min(99, Math.round((totalLoaded / file.size) * 100)) : 100,
-            speedBytesPerSec: totalLoaded / elapsed,
+        const remainingBytes = Math.max(0, file.size - totalLoaded);
+        const etaSeconds = emaSpeed > 1024 ? remainingBytes / emaSpeed : 0;
+        const percent =
+          file.size > 0
+            ? Math.min(99, Math.round((totalLoaded / file.size) * 100))
+            : 100;
+
+        onProgress({
+          uploadedBytes: totalLoaded,
+          totalBytes: file.size,
+          percent,
+          speedBytesPerSec: emaSpeed,
+          etaSeconds,
+        });
+      };
+
+      const workerCount = Math.min(PART_CONCURRENCY, totalParts);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (true) {
+          if (signal?.aborted) {
+            throw new DOMException("Upload cancelled", "AbortError");
+          }
+          const idx = nextIndex++;
+          if (idx >= totalParts) break;
+
+          const start = idx * partSize;
+          const end = Math.min(file.size, start + partSize);
+          const partSizeExact = end - start;
+          const blob = file.slice(start, end);
+
+          await sendPartWithRetries(uploadId, idx, blob, {
+            signal,
+            onPartProgress: (loaded) => {
+              partLoaded[idx] = Math.min(partSizeExact, loaded);
+              emitProgress(false);
+            },
+            onResetProgress: () => {
+              partLoaded[idx] = 0;
+            },
           });
-        },
+
+          partLoaded[idx] = partSizeExact;
+          emitProgress(true);
+        }
       });
 
-      completedBytes += end - start;
-      if (onProgress) {
-        const elapsed = Math.max(0.1, (performance.now() - startedAt) / 1000);
-        onProgress({
-          uploadedChunks: index + 1,
-          activeChunk: index + 1,
-          totalChunks,
-          uploadedBytes: completedBytes,
-          totalBytes: file.size,
-          percent: file.size > 0 ? Math.min(99, Math.round((completedBytes / file.size) * 100)) : 100,
-          speedBytesPerSec: completedBytes / elapsed,
-        });
-      }
+      await Promise.all(workers);
     }
 
     const completedFile = await apiRequest(`/api/files/uploads/${uploadId}/complete`, {
@@ -233,19 +398,16 @@ export async function uploadFileChunked(file, folderId = null, { signal, onProgr
 
     if (onProgress) {
       onProgress({
-        uploadedChunks: totalChunks,
-        activeChunk: totalChunks,
-        totalChunks,
         uploadedBytes: file.size,
         totalBytes: file.size,
         percent: 100,
         speedBytesPerSec: 0,
+        etaSeconds: 0,
       });
     }
 
     return completedFile;
   } catch (err) {
-    // Clean up partial upload on cancellation or failure
     try {
       await apiRequest(`/api/files/uploads/${uploadId}`, { method: "DELETE" });
     } catch {

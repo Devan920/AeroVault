@@ -18,6 +18,33 @@ from app.services.webhook_pool import WebhookPool
 
 logger = logging.getLogger(__name__)
 
+DANGEROUS_INLINE_TEXT_EXTS = {
+    "html",
+    "htm",
+    "xhtml",
+    "shtml",
+    "mhtml",
+    "svg",
+    "xml",
+    "js",
+    "mjs",
+}
+DANGEROUS_INLINE_BINARY_EXTS = {
+    "svgz",
+    "exe",
+    "dll",
+    "bat",
+    "cmd",
+    "sh",
+    "ps1",
+    "msi",
+    "apk",
+    "php",
+    "jsp",
+    "asp",
+    "aspx",
+}
+
 
 def file_to_schema(
     record: FileRecord,
@@ -54,10 +81,14 @@ def folder_to_schema(
     )
 
 
-async def ensure_folder_exists(db: AsyncSession, folder_id: Optional[str]) -> Optional[Folder]:
+async def ensure_folder_exists(
+    db: AsyncSession, folder_id: Optional[str], owner_id: str
+) -> Optional[Folder]:
     if folder_id is None:
         return None
-    folder = await db.get(Folder, folder_id)
+    folder = await db.scalar(
+        select(Folder).where(Folder.id == folder_id, Folder.owner_id == owner_id)
+    )
     if folder is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -66,13 +97,48 @@ async def ensure_folder_exists(db: AsyncSession, folder_id: Optional[str]) -> Op
     return folder
 
 
+async def get_owned_folder(db: AsyncSession, folder_id: str, owner_id: str) -> Folder:
+    folder = await db.scalar(
+        select(Folder).where(Folder.id == folder_id, Folder.owner_id == owner_id)
+    )
+    if folder is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Folder not found",
+        )
+    return folder
+
+
+async def get_owned_file(
+    db: AsyncSession,
+    file_id: str,
+    owner_id: str,
+    *,
+    required_status: Optional[str] = "ready",
+) -> FileRecord:
+    stmt = select(FileRecord).where(
+        FileRecord.id == file_id, FileRecord.owner_id == owner_id
+    )
+    if required_status is not None:
+        stmt = stmt.where(FileRecord.status == required_status)
+    record = await db.scalar(stmt)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File not found",
+        )
+    return record
+
+
 async def check_duplicate_folder_name(
     db: AsyncSession,
     name: str,
     parent_id: Optional[str],
+    owner_id: str,
     exclude_folder_id: Optional[str] = None,
 ) -> None:
     stmt = select(Folder.id).where(
+        Folder.owner_id == owner_id,
         Folder.name == name,
         Folder.parent_id.is_(None) if parent_id is None else Folder.parent_id == parent_id,
     )
@@ -90,6 +156,7 @@ async def is_descendant_folder(
     db: AsyncSession,
     potential_descendant_id: Optional[str],
     ancestor_id: str,
+    owner_id: str,
 ) -> bool:
     current_id = potential_descendant_id
     visited: set[str] = set()
@@ -100,12 +167,16 @@ async def is_descendant_folder(
             break
         visited.add(current_id)
         current_id = await db.scalar(
-            select(Folder.parent_id).where(Folder.id == current_id)
+            select(Folder.parent_id).where(
+                Folder.id == current_id, Folder.owner_id == owner_id
+            )
         )
     return False
 
 
-async def build_breadcrumbs(db: AsyncSession, folder_id: Optional[str]) -> list[BreadcrumbItem]:
+async def build_breadcrumbs(
+    db: AsyncSession, folder_id: Optional[str], owner_id: str
+) -> list[BreadcrumbItem]:
     trail: list[BreadcrumbItem] = []
     current_id = folder_id
     visited: set[str] = set()
@@ -113,7 +184,9 @@ async def build_breadcrumbs(db: AsyncSession, folder_id: Optional[str]) -> list[
         if current_id in visited:
             break
         visited.add(current_id)
-        folder = await db.get(Folder, current_id)
+        folder = await db.scalar(
+            select(Folder).where(Folder.id == current_id, Folder.owner_id == owner_id)
+        )
         if folder is None:
             break
         trail.append(BreadcrumbItem(id=folder.id, name=folder.name))
@@ -123,8 +196,16 @@ async def build_breadcrumbs(db: AsyncSession, folder_id: Optional[str]) -> list[
     return [BreadcrumbItem(id=None, name="My Drive"), *trail]
 
 
-async def build_folder_path_map(db: AsyncSession) -> dict[Optional[str], str]:
-    rows = (await db.execute(select(Folder.id, Folder.name, Folder.parent_id))).all()
+async def build_folder_path_map(
+    db: AsyncSession, owner_id: str
+) -> dict[Optional[str], str]:
+    rows = (
+        await db.execute(
+            select(Folder.id, Folder.name, Folder.parent_id).where(
+                Folder.owner_id == owner_id
+            )
+        )
+    ).all()
     by_id = {row.id: (row.name, row.parent_id) for row in rows}
     cache: dict[Optional[str], str] = {None: "My Drive"}
 
@@ -150,7 +231,7 @@ async def build_folder_path_map(db: AsyncSession) -> dict[Optional[str], str]:
 
 
 async def get_folder_item_counts(
-    db: AsyncSession, folder_ids: list[str]
+    db: AsyncSession, folder_ids: list[str], owner_id: str
 ) -> dict[str, int]:
     if not folder_ids:
         return {}
@@ -159,7 +240,7 @@ async def get_folder_item_counts(
     child_rows = (
         await db.execute(
             select(Folder.parent_id, func.count(Folder.id))
-            .where(Folder.parent_id.in_(folder_ids))
+            .where(Folder.owner_id == owner_id, Folder.parent_id.in_(folder_ids))
             .group_by(Folder.parent_id)
         )
     ).all()
@@ -170,7 +251,11 @@ async def get_folder_item_counts(
     file_rows = (
         await db.execute(
             select(FileRecord.folder_id, func.count(FileRecord.id))
-            .where(FileRecord.folder_id.in_(folder_ids), FileRecord.status == "ready")
+            .where(
+                FileRecord.owner_id == owner_id,
+                FileRecord.folder_id.in_(folder_ids),
+                FileRecord.status == "ready",
+            )
             .group_by(FileRecord.folder_id)
         )
     ).all()
@@ -182,9 +267,9 @@ async def get_folder_item_counts(
 
 
 async def collect_folder_tree_chunks(
-    db: AsyncSession, root_folder_id: str
+    db: AsyncSession, root_folder_id: str, owner_id: str
 ) -> list[tuple[str, str, int]]:
-    """Collect all (webhook_id, message_id, webhook_index) tuples under a folder subtree."""
+    """Collect all (webhook_id, message_id, webhook_index) tuples under an owned folder subtree."""
     folder_ids: list[str] = []
     queue: deque[str] = deque([root_folder_id])
     seen: set[str] = set()
@@ -196,7 +281,11 @@ async def collect_folder_tree_chunks(
         seen.add(fid)
         folder_ids.append(fid)
         children = (
-            await db.scalars(select(Folder.id).where(Folder.parent_id == fid))
+            await db.scalars(
+                select(Folder.id).where(
+                    Folder.parent_id == fid, Folder.owner_id == owner_id
+                )
+            )
         ).all()
         for child_id in children:
             queue.append(child_id)
@@ -208,7 +297,10 @@ async def collect_folder_tree_chunks(
         await db.execute(
             select(FileChunk.webhook_id, FileChunk.message_id, FileChunk.webhook_index)
             .join(FileRecord, FileChunk.file_id == FileRecord.id)
-            .where(FileRecord.folder_id.in_(folder_ids))
+            .where(
+                FileRecord.owner_id == owner_id,
+                FileRecord.folder_id.in_(folder_ids),
+            )
         )
     ).all()
     return [(row.webhook_id, row.message_id, row.webhook_index) for row in rows]
@@ -271,7 +363,6 @@ def parse_http_range(range_header: str, total_size: int) -> tuple[int, int]:
     start_str, end_str = spec.split("-", 1)
     try:
         if start_str == "":
-            # Suffix range: bytes=-N
             suffix_len = int(end_str)
             if suffix_len <= 0:
                 raise ValueError("Non-positive suffix length")
@@ -305,6 +396,48 @@ def build_content_disposition(filename: str, as_attachment: bool) -> str:
     ascii_fallback = filename.encode("ascii", "ignore").decode("ascii").replace('"', "_") or "file"
     utf8_encoded = quote(filename, safe="")
     return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_encoded}"
+
+
+def resolve_content_headers(
+    filename: str, mime_type: str, as_attachment: bool
+) -> tuple[str, dict[str, str]]:
+    """Sanitize inline content-type and disposition against active script/HTML execution."""
+    if as_attachment:
+        return mime_type, {
+            "Content-Disposition": build_content_disposition(filename, True),
+        }
+
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    lower_mime = (mime_type or "").lower().split(";")[0].strip()
+
+    is_dangerous_text = ext in DANGEROUS_INLINE_TEXT_EXTS or lower_mime in {
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "application/javascript",
+        "text/javascript",
+    }
+    is_dangerous_binary = ext in DANGEROUS_INLINE_BINARY_EXTS
+
+    if is_dangerous_text:
+        stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+        safe_inline_name = f"{stem}.txt" if stem else "preview.txt"
+        return "text/plain; charset=utf-8", {
+            "Content-Disposition": build_content_disposition(safe_inline_name, False),
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+        }
+
+    if is_dangerous_binary:
+        stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+        safe_inline_name = stem or "file"
+        return "application/octet-stream", {
+            "Content-Disposition": build_content_disposition(safe_inline_name, True),
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+        }
+
+    return mime_type, {
+        "Content-Disposition": build_content_disposition(filename, False),
+    }
 
 
 async def stream_reassembled_chunks(

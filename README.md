@@ -8,7 +8,7 @@ A clean, dark-mode personal cloud storage web app backed by multi-webhook chunke
 - **Multi-Webhook Round-Robin Rotation**: Distributes chunks across your Discord webhooks (`DISCORD_WEBHOOKS`) in `.env` with proactive rate-limit cooldown tracking (`429` retry + rotation) and automatic URL refresh via `GET /webhooks/{id}/{token}/messages/{message_id}` when streaming or downloading.
 - **Database Metadata & Folders**: Tracks folder trees, file names, MIME types, sizes, and ordered chunk details (`webhook_index` + `message_id`) using async SQLAlchemy (`sqlite+aiosqlite` by default; switch to `postgresql+asyncpg` via `DATABASE_URL`).
 - **Privacy-First Minimalist UI**: Zero external storage branding in the interface. Includes drag-and-drop uploads, a live chunk-by-chunk progress dock, folder creation, rename, move, delete, search/filtering, and inline previews for images, audio, video, PDFs, and text/code.
-- **PIN / Password Protection**: JWT session cookies + Bearer auth with login rate-limiting.
+- **Multi-User Authentication & Security**: Email + password accounts hashed with `bcrypt`, JWT sessions (`HttpOnly` cookie + Bearer header), `ALLOW_REGISTRATION` lock toggle, `slowapi` rate limiting on login/register, security response headers, strict `ALLOWED_ORIGINS` CORS, and per-user `owner_id` isolation.
 
 ## Project Structure
 
@@ -38,7 +38,7 @@ A clean, dark-mode personal cloud storage web app backed by multi-webhook chunke
    ```bash
    cp .env.example .env
    ```
-   Fill in `DISCORD_WEBHOOKS`, `ADMIN_PASSWORD`, and a strong `JWT_SECRET`.
+   Fill in `DISCORD_WEBHOOKS`, a strong `JWT_SECRET`, `ALLOW_REGISTRATION=true`, and `ALLOWED_ORIGINS`.
 
 2. **Install Python dependencies & run the backend**
    ```bash
@@ -72,6 +72,6 @@ DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@HOST:5432/DBNAME
 ## Deploying on Koyeb / Render
 
 1. Deploy directly from the included multi-stage `Dockerfile`.
-2. Configure environment variables (`DISCORD_WEBHOOKS`, `ADMIN_PASSWORD`, `JWT_SECRET`, and optionally `DATABASE_URL`).
+2. Configure environment variables (`DISCORD_WEBHOOKS`, `JWT_SECRET`, `ALLOW_REGISTRATION`, `ALLOWED_ORIGINS`, and optionally `DATABASE_URL`).
 3. **Important for persistence**: If using SQLite (`sqlite+aiosqlite:////app/data/drive.db`), attach a persistent volume at `/app/data`, or point `DATABASE_URL` to a managed PostgreSQL database so metadata persists across container restarts.
 4. Configure health check path to `/health`.

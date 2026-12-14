@@ -11,14 +11,14 @@ export default function Breadcrumbs({
   onTriggerUpload,
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-      <div className="flex items-center flex-wrap gap-1 text-sm">
+    <div className="flex items-center justify-between gap-2 mb-4 min-w-0 w-full">
+      <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {isSearching ? (
-          <div className="flex items-center gap-2">
-            <span className="text-lg font-semibold text-white">Search results</span>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-sm font-semibold text-ink">Search results</span>
             {searchQuery.trim() && (
-              <span className="text-xs px-2.5 py-1 rounded-full bg-sky-500/15 border border-sky-400/25 text-sky-200">
-                “{searchQuery.trim()}”
+              <span className="text-xs px-2 py-0.5 rounded-md bg-surface border border-hairline text-inkMuted truncate max-w-[160px]">
+                {searchQuery.trim()}
               </span>
             )}
           </div>
@@ -27,15 +27,17 @@ export default function Breadcrumbs({
             const isLast = idx === breadcrumbs.length - 1;
             return (
               <React.Fragment key={crumb.id ?? `root-${idx}`}>
-                {idx > 0 && <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />}
+                {idx > 0 && (
+                  <ChevronRight className="w-3.5 h-3.5 text-inkSubtle shrink-0" strokeWidth={1.5} />
+                )}
                 <button
                   type="button"
                   disabled={isLast && activeView === "browse"}
                   onClick={() => onNavigateFolder(crumb.id)}
-                  className={`px-2.5 py-1 rounded-xl transition ${
+                  className={`min-h-[36px] px-2 py-1 rounded-md text-sm transition-colors duration-150 truncate ${
                     isLast
-                      ? "text-white font-semibold bg-white/[0.06]"
-                      : "text-slate-400 hover:text-white hover:bg-white/[0.05]"
+                      ? "min-w-0 max-w-[140px] sm:max-w-[280px] text-ink font-semibold"
+                      : "shrink-0 max-w-[110px] sm:max-w-[200px] text-inkMuted hover:text-ink hover:bg-surfaceHover"
                   }`}
                 >
                   {crumb.name}
@@ -47,21 +49,23 @@ export default function Breadcrumbs({
       </div>
 
       {activeView === "browse" && !isSearching && (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onNewFolder}
-            className="flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-xl aero-surface text-slate-200 hover:bg-white/10 transition"
+            aria-label="New folder"
+            className="min-w-[40px] h-10 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg bg-surface border border-hairline text-ink hover:bg-surfaceHover transition-colors duration-150"
           >
-            <FolderPlus className="w-3.5 h-3.5 text-teal-300" />
-            <span>New folder</span>
+            <FolderPlus className="w-4 h-4 text-inkMuted shrink-0" strokeWidth={1.5} />
+            <span className="hidden sm:inline">New folder</span>
           </button>
           <button
             type="button"
             onClick={onTriggerUpload}
-            className="flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-xl aero-pill-btn text-white"
+            aria-label="Upload files"
+            className="min-w-[40px] h-10 px-3 flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white transition-colors duration-150"
           >
-            <Upload className="w-3.5 h-3.5" />
+            <Upload className="w-4 h-4 shrink-0" strokeWidth={1.5} />
             <span>Upload</span>
           </button>
         </div>

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -13,7 +12,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.auth import login_rate_limiter
+from app.auth import limiter
 from app.config import Settings, get_settings
 from app.database import create_engine_from_url, dispose_db, get_db, init_db
 from app.main import create_app
@@ -39,7 +38,6 @@ class MockDiscordServer:
             url_str = str(request.url)
             path = request.url.path
 
-            # CDN download: /cdn/{wh_id}/{msg_id}/{version}/{filename}
             if path.startswith("/cdn/"):
                 if url_str in server.expired_urls:
                     return httpx.Response(403, json={"message": "Signed URL expired"})
@@ -65,7 +63,6 @@ class MockDiscordServer:
                     )
                 return httpx.Response(200, content=payload)
 
-            # Webhook upload: POST /api/webhooks/{wh_id}/{token}?wait=true
             if request.method == "POST" and "/api/webhooks/" in path and "/messages/" not in path:
                 segs = path.strip("/").split("/")
                 wh_id = segs[2]
@@ -79,7 +76,6 @@ class MockDiscordServer:
                     )
 
                 body = request.content
-                # Extract binary part from multipart/form-data
                 marker = b"\r\n\r\n"
                 first = body.find(marker)
                 last = body.rfind(b"\r\n--")
@@ -115,7 +111,6 @@ class MockDiscordServer:
                     },
                 )
 
-            # Message refresh: GET /api/webhooks/{wh_id}/{token}/messages/{msg_id}
             if request.method == "GET" and "/messages/" in path:
                 segs = path.strip("/").split("/")
                 wh_id = segs[2]
@@ -145,7 +140,6 @@ class MockDiscordServer:
                     },
                 )
 
-            # Message delete: DELETE /api/webhooks/{wh_id}/{token}/messages/{msg_id}
             if request.method == "DELETE" and "/messages/" in path:
                 segs = path.strip("/").split("/")
                 wh_id = segs[2]
@@ -166,7 +160,7 @@ def mock_discord() -> MockDiscordServer:
 
 @pytest_asyncio.fixture
 async def test_app(tmp_path: Path, mock_discord: MockDiscordServer):
-    login_rate_limiter._attempts.clear()
+    limiter.reset()
     db_file = tmp_path / "test_drive.db"
     webhook_list = [
         "https://discord.com/api/webhooks/wh1/tok1",
@@ -175,9 +169,11 @@ async def test_app(tmp_path: Path, mock_discord: MockDiscordServer):
         "https://discord.com/api/webhooks/wh4/tok4",
     ]
     test_settings = Settings(
+        ENVIRONMENT="development",
         DISCORD_WEBHOOKS=",".join(webhook_list),
-        ADMIN_PASSWORD="pin-9876",
         JWT_SECRET="test-jwt-secret-key-with-at-least-32-bytes",
+        ALLOW_REGISTRATION=True,
+        ALLOWED_ORIGINS="https://desktop-k9ggiuq.tailad05a7.ts.net,http://localhost:5173",
         jwt_expire_hours=24,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         chunk_size_bytes=1024,
@@ -206,7 +202,7 @@ async def test_app(tmp_path: Path, mock_discord: MockDiscordServer):
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_db] = override_get_db
 
-    yield app, session_factory
+    yield app, session_factory, test_settings
 
     await pool.close()
     await dispose_db(test_engine)
@@ -214,7 +210,7 @@ async def test_app(tmp_path: Path, mock_discord: MockDiscordServer):
 
 @pytest_asyncio.fixture
 async def client(test_app):
-    app, _ = test_app
+    app, _, _ = test_app
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
         yield ac
@@ -222,8 +218,15 @@ async def client(test_app):
 
 @pytest_asyncio.fixture
 async def auth_client(client: httpx.AsyncClient) -> httpx.AsyncClient:
-    resp = await client.post("/api/auth/login", json={"password": "pin-9876"})
-    assert resp.status_code == 200
+    resp = await client.post(
+        "/api/auth/register",
+        json={
+            "email": "owner@example.com",
+            "username": "Owner",
+            "password": "StrongPassword123!",
+        },
+    )
+    assert resp.status_code == 201
     token = resp.json()["access_token"]
     client.headers.update({"Authorization": f"Bearer {token}"})
     return client

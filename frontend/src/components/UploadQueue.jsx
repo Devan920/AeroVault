@@ -1,13 +1,13 @@
 import React, { useState } from "react";
 import {
   AlertCircle,
-  CheckCircle2,
+  Check,
   ChevronDown,
   ChevronUp,
   Loader2,
   X,
 } from "lucide-react";
-import { formatBytes, formatSpeed } from "../utils/format";
+import { formatEta, formatSpeed } from "../utils/format";
 
 export default function UploadQueue({ items, onCancel, onDismiss, onClearFinished }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -15,32 +15,31 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
   if (!items || items.length === 0) return null;
 
   const activeCount = items.filter((i) => i.status === "uploading").length;
-  const completedCount = items.filter((i) => i.status === "done").length;
   const hasFinished = items.some((i) => i.status !== "uploading");
 
   const headerText =
     activeCount > 0
       ? `Uploading ${activeCount} ${activeCount === 1 ? "file" : "files"}...`
-      : `${completedCount} ${completedCount === 1 ? "upload" : "uploads"} finished`;
+      : "Synced";
 
   return (
-    <div className="fixed bottom-4 right-4 z-40 w-[360px] max-w-[calc(100vw-2rem)] aero-glass rounded-2xl overflow-hidden shadow-2xl">
-      <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-slate-900/50">
-        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+    <div className="fixed bottom-[calc(64px+env(safe-area-inset-bottom))] lg:bottom-4 left-3 right-3 sm:left-auto sm:right-4 sm:w-[352px] z-40 bg-surfaceModal border border-hairline rounded-xl overflow-hidden shadow-2xl">
+      <div className="px-3.5 h-11 border-b border-hairline flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-medium text-ink min-w-0">
           {activeCount > 0 ? (
-            <Loader2 className="w-4 h-4 text-sky-300 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" strokeWidth={1.75} />
           ) : (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <Check className="w-3.5 h-3.5 text-[#34C759] shrink-0" strokeWidth={1.75} />
           )}
-          <span>{headerText}</span>
+          <span className="truncate">{headerText}</span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           {hasFinished && (
             <button
               type="button"
               onClick={onClearFinished}
-              className="text-[11px] text-slate-400 hover:text-white px-2 py-1 rounded-lg hover:bg-white/10 transition"
+              className="text-xs text-inkMuted hover:text-ink px-2 h-8 rounded-md hover:bg-surfaceHover transition-colors duration-150"
             >
               Clear
             </button>
@@ -48,63 +47,68 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
-            aria-label={collapsed ? "Expand uploads" : "Collapse uploads"}
-            className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-white/10 transition"
+            aria-label={collapsed ? "Expand upload drawer" : "Collapse upload drawer"}
+            className="w-8 h-8 flex items-center justify-center text-inkMuted hover:text-ink rounded-md hover:bg-surfaceHover transition-colors duration-150"
           >
-            {collapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {collapsed ? (
+              <ChevronUp className="w-4 h-4" strokeWidth={1.5} />
+            ) : (
+              <ChevronDown className="w-4 h-4" strokeWidth={1.5} />
+            )}
           </button>
         </div>
       </div>
 
       {!collapsed && (
-        <div className="max-h-72 overflow-y-auto divide-y divide-white/[0.06]">
+        <div className="max-h-60 overflow-y-auto divide-y divide-hairline">
           {items.map((item) => {
-            const speed = formatSpeed(item.speedBytesPerSec);
+            const statusLabel =
+              item.status === "uploading"
+                ? "Uploading..."
+                : item.status === "done"
+                  ? "Synced"
+                  : item.status === "cancelled"
+                    ? "Cancelled"
+                    : item.error || "Upload failed";
+            const speedText =
+              item.status === "uploading" ? formatSpeed(item.speedBytesPerSec) : "";
+            const etaText =
+              item.status === "uploading" ? formatEta(item.etaSeconds) : "";
+
             return (
-              <div key={item.id} className="px-4 py-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div key={item.id} className="px-3.5 py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 min-w-0">
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-slate-100 truncate">
+                    <div className="text-xs font-medium text-ink truncate">
                       {item.filename}
                     </div>
-                    <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
-                      <span>{formatBytes(item.totalBytes)}</span>
+                    <div className="flex items-center gap-1.5 text-[11px] mt-0.5 truncate">
+                      <span
+                        className={
+                          item.status === "done"
+                            ? "text-[#34C759]"
+                            : item.status === "error"
+                              ? "text-[#F28B82] truncate"
+                              : "text-inkMuted"
+                        }
+                      >
+                        {statusLabel}
+                      </span>
                       {item.status === "uploading" && (
                         <>
-                          <span>•</span>
-                          <span className="text-sky-300">
-                            {item.totalChunks > 0
-                              ? `Chunk ${item.activeChunk || 1} of ${item.totalChunks}`
-                              : "Finalizing"}
+                          <span className="text-inkMuted font-mono shrink-0">
+                            {item.percent}%
                           </span>
-                          {speed && (
-                            <>
-                              <span>•</span>
-                              <span>{speed}</span>
-                            </>
+                          {speedText && (
+                            <span className="text-inkSubtle font-mono shrink-0">
+                              · {speedText}
+                            </span>
                           )}
-                        </>
-                      )}
-                      {item.status === "done" && (
-                        <>
-                          <span>•</span>
-                          <span className="text-emerald-400">
-                            {item.totalChunks > 1
-                              ? `Uploaded (${item.totalChunks} chunks)`
-                              : "Uploaded"}
-                          </span>
-                        </>
-                      )}
-                      {item.status === "error" && (
-                        <>
-                          <span>•</span>
-                          <span className="text-rose-300 truncate">{item.error || "Failed"}</span>
-                        </>
-                      )}
-                      {item.status === "cancelled" && (
-                        <>
-                          <span>•</span>
-                          <span className="text-slate-400">Cancelled</span>
+                          {etaText && (
+                            <span className="text-inkSubtle shrink-0">
+                              · {etaText}
+                            </span>
+                          )}
                         </>
                       )}
                     </div>
@@ -114,44 +118,42 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
                     <button
                       type="button"
                       onClick={() => onCancel(item.id)}
-                      title="Cancel upload"
-                      className="p-1 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-white/10 transition shrink-0"
+                      aria-label={`Cancel ${item.filename}`}
+                      className="w-9 h-9 flex items-center justify-center rounded-md text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors duration-150 shrink-0"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                     </button>
                   ) : item.status === "done" ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="w-9 h-9 flex items-center justify-center shrink-0">
+                      <Check className="w-4 h-4 text-[#34C759]" strokeWidth={1.75} />
+                    </div>
                   ) : item.status === "error" ? (
                     <button
                       type="button"
                       onClick={() => onDismiss(item.id)}
-                      title="Dismiss"
-                      className="p-1 rounded-lg text-rose-300 hover:bg-white/10 transition shrink-0"
+                      aria-label="Dismiss error"
+                      className="w-9 h-9 flex items-center justify-center rounded-md text-[#F28B82] hover:bg-surfaceHover transition-colors duration-150 shrink-0"
                     >
-                      <AlertCircle className="w-4 h-4" />
+                      <AlertCircle className="w-4 h-4" strokeWidth={1.5} />
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={() => onDismiss(item.id)}
-                      className="p-1 rounded-lg text-slate-400 hover:text-white transition shrink-0"
+                      aria-label="Dismiss"
+                      className="w-9 h-9 flex items-center justify-center rounded-md text-inkMuted hover:text-ink transition-colors duration-150 shrink-0"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5" strokeWidth={1.5} />
                     </button>
                   )}
                 </div>
 
                 {item.status === "uploading" && (
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden border border-white/5">
-                      <div
-                        style={{ width: `${item.percent}%` }}
-                        className="h-full rounded-full bg-gradient-to-r from-sky-400 via-cyan-300 to-teal-300 transition-all duration-150"
-                      />
-                    </div>
-                    <span className="text-[11px] font-mono text-sky-200 w-9 text-right">
-                      {item.percent}%
-                    </span>
+                  <div className="h-1 w-full rounded-full bg-hairline overflow-hidden">
+                    <div
+                      style={{ width: `${item.percent}%` }}
+                      className="h-full bg-accent transition-all duration-150"
+                    />
                   </div>
                 )}
               </div>

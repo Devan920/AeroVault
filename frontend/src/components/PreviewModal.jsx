@@ -4,7 +4,7 @@ import {
   ChevronRight,
   Copy,
   Download,
-  Music2,
+  Music,
   X,
   ZoomIn,
   ZoomOut,
@@ -18,6 +18,9 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
   const [textContent, setTextContent] = useState("");
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState("");
+  const [pdfBlobUrl, setPdfBlobUrl] = useState("");
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState("");
   const [copied, setCopied] = useState(false);
 
   const currentIndex = file ? files.findIndex((f) => f.id === file.id) : -1;
@@ -28,6 +31,8 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
     setZoomed(false);
     setTextContent("");
     setTextError("");
+    setPdfBlobUrl("");
+    setPdfError("");
     setCopied(false);
 
     if (!file) return;
@@ -40,13 +45,39 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           if (active) setTextContent(content);
         })
         .catch((err) => {
-          if (active) setTextError(err.message || "Could not load text preview");
+          if (active) setTextError(err.message || "Could not load file preview");
         })
         .finally(() => {
           if (active) setTextLoading(false);
         });
       return () => {
         active = false;
+      };
+    }
+
+    if (file.preview_kind === "pdf") {
+      let active = true;
+      let createdUrl = "";
+      setPdfLoading(true);
+      api
+        .fetchPdfBlobUrl(file.id)
+        .then((url) => {
+          createdUrl = url;
+          if (active) {
+            setPdfBlobUrl(url);
+          } else {
+            URL.revokeObjectURL(url);
+          }
+        })
+        .catch((err) => {
+          if (active) setPdfError(err.message || "Could not load document preview");
+        })
+        .finally(() => {
+          if (active) setPdfLoading(false);
+        });
+      return () => {
+        active = false;
+        if (createdUrl) URL.revokeObjectURL(createdUrl);
       };
     }
   }, [file]);
@@ -78,56 +109,61 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-obsidian-950/90 backdrop-blur-xl flex flex-col"
+      className="fixed inset-0 z-50 bg-canvas flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       onClick={onClose}
     >
       {/* Top Bar */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="px-4 lg:px-6 py-3.5 border-b border-white/10 bg-slate-950/60 flex items-center justify-between gap-4"
+        className="h-14 px-3 sm:px-5 border-b border-hairline bg-surface flex items-center justify-between gap-2 shrink-0"
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <FileIcon previewKind={file.preview_kind} filename={file.name} size="sm" />
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-white truncate">{file.name}</div>
-            <div className="text-xs text-slate-400">
-              {getReadableType(file.preview_kind, file.name)} • {formatBytes(file.size)}
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-ink truncate">{file.name}</div>
+            <div className="text-xs text-inkMuted truncate">
+              {getReadableType(file.preview_kind, file.name)} · {formatBytes(file.size)}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           {file.preview_kind === "image" && (
             <button
               type="button"
               onClick={() => setZoomed((z) => !z)}
-              className="p-2 rounded-xl aero-surface text-slate-300 hover:text-white transition"
-              title={zoomed ? "Fit to screen" : "Zoom"}
+              aria-label={zoomed ? "Fit to screen" : "Zoom in"}
+              className="w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors"
             >
-              {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
+              {zoomed ? (
+                <ZoomOut className="w-4 h-4" strokeWidth={1.5} />
+              ) : (
+                <ZoomIn className="w-4 h-4" strokeWidth={1.5} />
+              )}
             </button>
           )}
           <button
             type="button"
             onClick={() => onDownload(file)}
-            className="flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-xl aero-pill-btn text-white"
+            aria-label="Download file"
+            className="w-10 h-10 sm:w-auto sm:px-3.5 flex items-center justify-center gap-1.5 rounded-lg bg-accent hover:bg-accentHover text-white text-xs font-medium transition-colors"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download</span>
+            <Download className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+            <span className="hidden sm:inline">Download</span>
           </button>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close preview"
-            className="p-2 rounded-xl aero-surface text-slate-300 hover:text-white transition"
+            className="w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" strokeWidth={1.5} />
           </button>
         </div>
       </div>
 
       {/* Main Content Stage */}
-      <div className="flex-1 relative flex items-center justify-center p-4 lg:p-8 overflow-hidden">
+      <div className="flex-1 relative flex items-center justify-center p-3 sm:p-6 overflow-hidden min-h-0">
         {hasPrev && (
           <button
             type="button"
@@ -136,9 +172,9 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
               onSelectFile(files[currentIndex - 1]);
             }}
             aria-label="Previous file"
-            className="absolute left-4 z-10 p-3 rounded-full aero-glass text-slate-200 hover:text-white hover:scale-105 transition"
+            className="hidden sm:flex absolute left-4 z-10 w-10 h-10 items-center justify-center rounded-lg bg-surface border border-hairline text-ink hover:bg-surfaceHover transition-colors"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-5 h-5" strokeWidth={1.5} />
           </button>
         )}
 
@@ -150,26 +186,27 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
               onSelectFile(files[currentIndex + 1]);
             }}
             aria-label="Next file"
-            className="absolute right-4 z-10 p-3 rounded-full aero-glass text-slate-200 hover:text-white hover:scale-105 transition"
+            className="hidden sm:flex absolute right-4 z-10 w-10 h-10 items-center justify-center rounded-lg bg-surface border border-hairline text-ink hover:bg-surfaceHover transition-colors"
           >
-            <ChevronRight className="w-5 h-5" />
+            <ChevronRight className="w-5 h-5" strokeWidth={1.5} />
           </button>
         )}
 
         <div
           onClick={(e) => e.stopPropagation()}
-          className="max-w-full max-h-full flex items-center justify-center w-full h-full"
+          className="w-full h-full flex items-center justify-center min-w-0 min-h-0"
         >
           {file.preview_kind === "image" && (
-            <div className="overflow-auto max-w-full max-h-full flex items-center justify-center rounded-2xl">
+            <div className="overflow-auto max-w-full max-h-full flex items-center justify-center">
               <img
                 src={streamUrl}
                 alt={file.name}
+                draggable={false}
                 onClick={() => setZoomed((z) => !z)}
-                className={`rounded-2xl shadow-2xl border border-white/10 transition-transform duration-200 cursor-zoom-in ${
+                className={`rounded-lg border border-hairline ${
                   zoomed
                     ? "max-w-none max-h-none cursor-zoom-out"
-                    : "max-h-[82vh] max-w-[90vw] object-contain"
+                    : "max-h-[78dvh] max-w-full object-contain cursor-zoom-in"
                 }`}
               />
             </div>
@@ -182,29 +219,20 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
               controls
               autoPlay
               playsInline
-              className="max-h-[82vh] max-w-[90vw] rounded-2xl shadow-2xl border border-white/10 bg-black"
+              className="max-h-[78dvh] max-w-full rounded-lg border border-hairline bg-black"
             />
           )}
 
           {file.preview_kind === "audio" && (
-            <div className="w-full max-w-md aero-glass rounded-3xl p-8 flex flex-col items-center text-center">
-              <div className="w-24 h-24 rounded-3xl bg-gradient-to-br from-amber-400/25 via-sky-400/15 to-teal-400/20 border border-white/15 flex items-center justify-center mb-5 shadow-glass relative">
-                <Music2 className="w-10 h-10 text-amber-300" />
+            <div className="w-full max-w-sm bg-surface border border-hairline rounded-xl p-6 flex flex-col items-center text-center">
+              <div className="w-14 h-14 rounded-xl bg-surfaceHover border border-hairline flex items-center justify-center mb-4">
+                <Music className="w-6 h-6 text-ink" strokeWidth={1.5} />
               </div>
-              <div className="text-base font-semibold text-white truncate max-w-full">
+              <div className="text-sm font-medium text-ink truncate max-w-full">
                 {file.name}
               </div>
-              <div className="text-xs text-slate-400 mt-1 mb-6">
+              <div className="text-xs text-inkMuted mt-1 mb-5">
                 {formatBytes(file.size)}
-              </div>
-              <div className="flex items-end gap-1.5 h-6 mb-5">
-                {[0, 0.2, 0.4, 0.1, 0.35, 0.15, 0.45].map((delay, i) => (
-                  <span
-                    key={i}
-                    style={{ animationDelay: `${delay}s` }}
-                    className="w-1.5 h-full rounded-full bg-gradient-to-t from-sky-400 to-teal-300 eq-bar"
-                  />
-                ))}
               </div>
               <audio
                 key={file.id}
@@ -217,62 +245,103 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           )}
 
           {file.preview_kind === "pdf" && (
-            <iframe
-              key={file.id}
-              src={streamUrl}
-              title={file.name}
-              className="w-[88vw] h-[82vh] rounded-2xl border border-white/10 bg-white"
-            />
+            pdfLoading ? (
+              <div className="text-xs text-inkMuted">Loading document...</div>
+            ) : pdfError ? (
+              <div className="text-xs text-[#F28B82]">{pdfError}</div>
+            ) : pdfBlobUrl ? (
+              <iframe
+                key={file.id}
+                src={pdfBlobUrl}
+                title={file.name}
+                className="w-full h-[78dvh] max-w-5xl rounded-lg border border-hairline bg-white"
+              />
+            ) : null
           )}
 
           {file.preview_kind === "text" && file.size <= 1024 * 1024 && (
-            <div className="w-full max-w-4xl max-h-[82vh] aero-glass rounded-2xl flex flex-col overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between bg-slate-900/60">
-                <span className="text-xs text-slate-400 font-mono">{file.name}</span>
+            <div className="w-full max-w-4xl max-h-[78dvh] bg-surface border border-hairline rounded-xl flex flex-col overflow-hidden">
+              <div className="px-3.5 h-10 border-b border-hairline flex items-center justify-between gap-2">
+                <span className="text-xs text-inkMuted font-mono truncate">
+                  {file.name}
+                </span>
                 <button
                   type="button"
                   onClick={handleCopyText}
-                  className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded-lg hover:bg-white/10 transition"
+                  className="flex items-center gap-1.5 text-xs text-inkMuted hover:text-ink px-2.5 h-8 rounded-md hover:bg-surfaceHover transition-colors shrink-0"
                 >
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>{copied ? "Copied" : "Copy"}</span>
                 </button>
               </div>
-              <div className="p-5 overflow-auto text-xs font-mono text-slate-200 leading-relaxed whitespace-pre-wrap">
+              <pre
+                data-selectable="true"
+                className="p-4 overflow-auto text-xs font-mono text-ink leading-relaxed whitespace-pre-wrap break-words m-0"
+              >
                 {textLoading
-                  ? "Loading file contents..."
+                  ? "Loading preview..."
                   : textError
                     ? textError
                     : textContent}
-              </div>
+              </pre>
             </div>
           )}
 
           {(file.preview_kind === "none" ||
             (file.preview_kind === "text" && file.size > 1024 * 1024)) && (
-            <div className="aero-glass rounded-3xl p-8 max-w-md w-full text-center flex flex-col items-center">
+            <div className="bg-surface border border-hairline rounded-xl p-6 max-w-sm w-full text-center flex flex-col items-center">
               <FileIcon previewKind={file.preview_kind} filename={file.name} size="lg" />
-              <div className="text-base font-semibold text-white mt-4 break-all">
+              <div className="text-sm font-medium text-ink mt-4 break-words max-w-full">
                 {file.name}
               </div>
-              <div className="text-xs text-slate-400 mt-1">
-                {getReadableType(file.preview_kind, file.name)} • {formatBytes(file.size)}
+              <div className="text-xs text-inkMuted mt-1">
+                {getReadableType(file.preview_kind, file.name)} · {formatBytes(file.size)}
               </div>
-              <p className="text-xs text-slate-400 mt-4 mb-6">
-                Inline preview is not available for this file format.
+              <p className="text-xs text-inkMuted mt-3 mb-5">
+                Preview is not available for this file type.
               </p>
               <button
                 type="button"
                 onClick={() => onDownload(file)}
-                className="aero-pill-btn text-white text-sm font-medium px-5 py-2.5 rounded-xl flex items-center gap-2"
+                className="h-10 px-4 bg-accent hover:bg-accentHover text-white text-xs font-medium rounded-lg flex items-center gap-2 transition-colors"
               >
-                <Download className="w-4 h-4" />
-                <span>Download File</span>
+                <Download className="w-4 h-4" strokeWidth={1.5} />
+                <span>Download file</span>
               </button>
             </div>
           )}
         </div>
       </div>
+
+      {/* Mobile Prev/Next Footer */}
+      {(hasPrev || hasNext) && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="sm:hidden h-12 px-4 border-t border-hairline bg-surface flex items-center justify-between"
+        >
+          <button
+            type="button"
+            disabled={!hasPrev}
+            onClick={() => hasPrev && onSelectFile(files[currentIndex - 1])}
+            className="min-w-[40px] h-10 px-2 flex items-center gap-1 text-xs font-medium text-ink disabled:opacity-35"
+          >
+            <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
+            <span>Prev</span>
+          </button>
+          <span className="text-xs text-inkMuted font-mono">
+            {currentIndex + 1} / {files.length}
+          </span>
+          <button
+            type="button"
+            disabled={!hasNext}
+            onClick={() => hasNext && onSelectFile(files[currentIndex + 1])}
+            className="min-w-[40px] h-10 px-2 flex items-center gap-1 text-xs font-medium text-ink disabled:opacity-35"
+          >
+            <span>Next</span>
+            <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

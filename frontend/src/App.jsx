@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { UploadCloud } from "lucide-react";
-import { api, uploadFileChunked } from "./api/client";
+import { Upload } from "lucide-react";
+import {
+  api,
+  clearStoredToken,
+  setUnauthorizedHandler,
+  uploadFile,
+} from "./api/client";
 import AuthScreen from "./components/AuthScreen";
+import BottomNav from "./components/BottomNav";
 import Breadcrumbs from "./components/Breadcrumbs";
 import FileBrowser from "./components/FileBrowser";
 import {
@@ -9,15 +15,27 @@ import {
   MoveModal,
   NewFolderModal,
   RenameModal,
+  StorageModal,
 } from "./components/Modals";
 import PreviewModal from "./components/PreviewModal";
 import Sidebar from "./components/Sidebar";
+import SplashScreen from "./components/SplashScreen";
 import TopBar from "./components/TopBar";
 import UploadQueue from "./components/UploadQueue";
 
+const SPLASH_SESSION_KEY = "aerovault_splash_shown";
+const MAX_CONCURRENT_FILES = 2;
+
 export default function App() {
+  const [showSplash, setShowSplash] = useState(() => {
+    try {
+      return !sessionStorage.getItem(SPLASH_SESSION_KEY);
+    } catch {
+      return true;
+    }
+  });
   const [authChecking, setAuthChecking] = useState(true);
-  const [authenticated, setAuthenticated] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
 
   const [activeView, setActiveView] = useState("browse");
   const [currentFolderId, setCurrentFolderId] = useState(null);
@@ -27,14 +45,14 @@ export default function App() {
   const [stats, setStats] = useState(null);
   const [loadingDrive, setLoadingDrive] = useState(false);
 
-  const [viewMode, setViewMode] = useState("grid");
+  const [viewMode, setViewMode] = useState("list");
   const [sortBy, setSortBy] = useState("name");
   const [sortOrder, setSortOrder] = useState("asc");
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchCategory, setSearchCategory] = useState("all");
 
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [storageModalOpen, setStorageModalOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState(null);
   const [moveTarget, setMoveTarget] = useState(null);
@@ -48,6 +66,34 @@ export default function App() {
   const dragCounterRef = useRef(0);
   const fileInputRef = useRef(null);
   const uploadControllersRef = useRef(new Map());
+  const pendingUploadQueueRef = useRef([]);
+  const activeFileUploadsRef = useRef(0);
+
+  const authenticated = Boolean(currentUser);
+
+  const handleSplashComplete = useCallback(() => {
+    try {
+      sessionStorage.setItem(SPLASH_SESSION_KEY, "1");
+    } catch {
+      // ignore
+    }
+    setShowSplash(false);
+  }, []);
+
+  const resetToSignIn = useCallback(() => {
+    clearStoredToken();
+    setCurrentUser(null);
+    setFolders([]);
+    setFiles([]);
+    setStats(null);
+    setPreviewFile(null);
+    setStorageModalOpen(false);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(resetToSignIn);
+    return () => setUnauthorizedHandler(null);
+  }, [resetToSignIn]);
 
   const showToast = useCallback((message, tone = "info") => {
     setToast({ id: Date.now(), message, tone });
@@ -55,9 +101,25 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 3600);
+    const timer = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  // Suppress accidental browser/WebView long-press context menu on non-input UI chrome.
+  useEffect(() => {
+    const handleContextMenu = (e) => {
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        target.closest('input, textarea, select, [data-selectable="true"]')
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    document.addEventListener("contextmenu", handleContextMenu);
+    return () => document.removeEventListener("contextmenu", handleContextMenu);
+  }, []);
 
   const loadStats = useCallback(async () => {
     try {
@@ -90,9 +152,7 @@ export default function App() {
         setFiles(res.files);
       }
     } catch (err) {
-      if (err.status === 401) {
-        setAuthenticated(false);
-      } else {
+      if (err.status !== 401) {
         showToast(err.message || "Failed to load drive", "error");
       }
     } finally {
@@ -112,9 +172,12 @@ export default function App() {
 
   useEffect(() => {
     api
-      .checkSession()
-      .then((res) => setAuthenticated(Boolean(res?.authenticated)))
-      .catch(() => setAuthenticated(false))
+      .getMe()
+      .then((user) => setCurrentUser(user))
+      .catch(() => {
+        clearStoredToken();
+        setCurrentUser(null);
+      })
       .finally(() => setAuthChecking(false));
   }, []);
 
@@ -131,17 +194,23 @@ export default function App() {
     if (authenticated) loadStats();
   }, [authenticated, loadStats]);
 
-  async function handleLogin(password) {
-    await api.login(password);
-    setAuthenticated(true);
+  async function handleSignIn(credentials) {
+    const res = await api.login(credentials);
+    setCurrentFolderId(null);
+    setActiveView("browse");
+    setCurrentUser(res.user);
+  }
+
+  async function handleRegister(payload) {
+    const res = await api.register(payload);
+    setCurrentFolderId(null);
+    setActiveView("browse");
+    setCurrentUser(res.user);
   }
 
   async function handleLogout() {
     await api.logout();
-    setAuthenticated(false);
-    setFolders([]);
-    setFiles([]);
-    setPreviewFile(null);
+    resetToSignIn();
   }
 
   const handleNavigateFolder = (folderId) => {
@@ -152,6 +221,7 @@ export default function App() {
   };
 
   const handleSelectView = (view) => {
+    setStorageModalOpen(false);
     setSearchQuery("");
     setSearchCategory("all");
     setActiveView(view);
@@ -163,7 +233,7 @@ export default function App() {
   const handleCreateFolder = async (name) => {
     const targetParent = activeView === "browse" ? currentFolderId : null;
     await api.createFolder(name, targetParent);
-    showToast(`Created folder "${name}"`);
+    showToast(`Created "${name}"`);
     await Promise.all([loadDriveData(), loadStats()]);
   };
 
@@ -183,7 +253,7 @@ export default function App() {
     } else {
       await api.updateFile(id, { folder_id: destinationFolderId });
     }
-    showToast("Item moved");
+    showToast("Moved");
     await loadDriveData();
   };
 
@@ -206,6 +276,73 @@ export default function App() {
     link.remove();
   };
 
+  const pumpUploadQueue = useCallback(() => {
+    while (
+      activeFileUploadsRef.current < MAX_CONCURRENT_FILES &&
+      pendingUploadQueueRef.current.length > 0
+    ) {
+      const job = pendingUploadQueueRef.current.shift();
+      if (!job || job.controller.signal.aborted) continue;
+
+      activeFileUploadsRef.current += 1;
+      uploadFile(job.file, job.targetFolderId, {
+        signal: job.controller.signal,
+        onProgress: (progress) => {
+          setUploads((prev) =>
+            prev.map((u) =>
+              u.id === job.entryId
+                ? {
+                    ...u,
+                    percent: progress.percent,
+                    speedBytesPerSec: progress.speedBytesPerSec,
+                    etaSeconds: progress.etaSeconds,
+                  }
+                : u
+            )
+          );
+        },
+      })
+        .then(() => {
+          setUploads((prev) =>
+            prev.map((u) =>
+              u.id === job.entryId
+                ? {
+                    ...u,
+                    status: "done",
+                    percent: 100,
+                    speedBytesPerSec: 0,
+                    etaSeconds: 0,
+                  }
+                : u
+            )
+          );
+          loadDriveData();
+          loadStats();
+        })
+        .catch((err) => {
+          const isAbort = err?.name === "AbortError";
+          setUploads((prev) =>
+            prev.map((u) =>
+              u.id === job.entryId
+                ? {
+                    ...u,
+                    status: isAbort ? "cancelled" : "error",
+                    speedBytesPerSec: 0,
+                    etaSeconds: 0,
+                    error: isAbort ? null : err.message || "Upload failed",
+                  }
+                : u
+            )
+          );
+        })
+        .finally(() => {
+          uploadControllersRef.current.delete(job.entryId);
+          activeFileUploadsRef.current = Math.max(0, activeFileUploadsRef.current - 1);
+          pumpUploadQueue();
+        });
+    }
+  }, [loadDriveData, loadStats]);
+
   const enqueueUploads = useCallback(
     (fileList) => {
       const picked = Array.from(fileList || []);
@@ -214,70 +351,50 @@ export default function App() {
       const targetFolderId = activeView === "browse" ? currentFolderId : null;
 
       picked.forEach((file) => {
-        const uploadEntryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const entryId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const controller = new AbortController();
-        uploadControllersRef.current.set(uploadEntryId, controller);
+        uploadControllersRef.current.set(entryId, controller);
 
         setUploads((prev) => [
           {
-            id: uploadEntryId,
+            id: entryId,
             filename: file.name,
             totalBytes: file.size,
-            uploadedChunks: 0,
-            activeChunk: 1,
-            totalChunks: Math.max(0, Math.ceil(file.size / (8 * 1024 * 1024))),
             percent: 0,
             speedBytesPerSec: 0,
+            etaSeconds: 0,
             status: "uploading",
             error: null,
           },
           ...prev,
         ]);
 
-        uploadFileChunked(file, targetFolderId, {
-          signal: controller.signal,
-          onProgress: (progress) => {
-            setUploads((prev) =>
-              prev.map((u) => (u.id === uploadEntryId ? { ...u, ...progress } : u))
-            );
-          },
-        })
-          .then(() => {
-            setUploads((prev) =>
-              prev.map((u) =>
-                u.id === uploadEntryId
-                  ? { ...u, status: "done", percent: 100, speedBytesPerSec: 0 }
-                  : u
-              )
-            );
-            loadDriveData();
-            loadStats();
-          })
-          .catch((err) => {
-            const isAbort = err?.name === "AbortError";
-            setUploads((prev) =>
-              prev.map((u) =>
-                u.id === uploadEntryId
-                  ? {
-                      ...u,
-                      status: isAbort ? "cancelled" : "error",
-                      error: isAbort ? null : err.message || "Upload failed",
-                    }
-                  : u
-              )
-            );
-          })
-          .finally(() => {
-            uploadControllersRef.current.delete(uploadEntryId);
-          });
+        pendingUploadQueueRef.current.push({
+          entryId,
+          file,
+          targetFolderId,
+          controller,
+        });
       });
+
+      pumpUploadQueue();
     },
-    [activeView, currentFolderId, loadDriveData, loadStats]
+    [activeView, currentFolderId, pumpUploadQueue]
   );
 
   const handleCancelUpload = (uploadEntryId) => {
     const controller = uploadControllersRef.current.get(uploadEntryId);
     if (controller) controller.abort();
+    pendingUploadQueueRef.current = pendingUploadQueueRef.current.filter(
+      (j) => j.entryId !== uploadEntryId
+    );
+    setUploads((prev) =>
+      prev.map((u) =>
+        u.id === uploadEntryId && u.status === "uploading"
+          ? { ...u, status: "cancelled", speedBytesPerSec: 0, etaSeconds: 0 }
+          : u
+      )
+    );
   };
 
   const handleDismissUpload = (uploadEntryId) => {
@@ -288,7 +405,6 @@ export default function App() {
     setUploads((prev) => prev.filter((u) => u.status === "uploading"));
   };
 
-  // Drag & Drop handlers on the app shell
   const handleDragEnter = (e) => {
     if (!authenticated) return;
     if (!e.dataTransfer?.types?.includes("Files")) return;
@@ -323,171 +439,205 @@ export default function App() {
     }
   };
 
-  if (authChecking) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-slate-400 text-sm">
-        Loading AeroDrive...
-      </div>
-    );
-  }
-
-  if (!authenticated) {
-    return <AuthScreen onAuthenticated={handleLogin} />;
-  }
-
   const currentFolderName = breadcrumbs[breadcrumbs.length - 1]?.name || "My Drive";
+  const canGoBack =
+    activeView === "browse" && breadcrumbs.length > 1 && !isSearching;
+  const parentFolderCrumb =
+    breadcrumbs.length > 1 ? breadcrumbs[breadcrumbs.length - 2] : null;
+
+  const mobileTitle = isSearching
+    ? "Search"
+    : activeView === "recent"
+      ? "Recent"
+      : activeView === "media"
+        ? "Media"
+        : breadcrumbs.length > 1
+          ? currentFolderName
+          : "AeroVault";
 
   return (
-    <div
-      className="min-h-screen flex text-slate-100 relative"
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          enqueueUploads(e.target.files);
-          e.target.value = "";
-        }}
-      />
+    <>
+      {showSplash && <SplashScreen onComplete={handleSplashComplete} />}
 
-      <Sidebar
-        activeView={activeView}
-        onSelectView={handleSelectView}
-        onNewFolder={() => setNewFolderOpen(true)}
-        onTriggerUpload={() => fileInputRef.current?.click()}
-        stats={stats}
-        mobileOpen={mobileSidebarOpen}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
-      />
+      {authChecking ? (
+        <div className="min-h-screen min-h-[100dvh] bg-canvas flex items-center justify-center text-inkMuted text-sm">
+          Loading...
+        </div>
+      ) : !authenticated ? (
+        <AuthScreen onSignIn={handleSignIn} onRegister={handleRegister} />
+      ) : (
+        <div
+          className="min-h-screen min-h-[100dvh] bg-canvas text-ink flex w-full max-w-[100vw] overflow-x-hidden relative"
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              enqueueUploads(e.target.files);
+              e.target.value = "";
+            }}
+          />
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <TopBar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          searchCategory={searchCategory}
-          onSearchCategoryChange={setSearchCategory}
-          viewMode={viewMode}
-          onViewModeChange={setViewMode}
-          sortBy={sortBy}
-          onSortByChange={setSortBy}
-          sortOrder={sortOrder}
-          onSortOrderToggle={() =>
-            setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"))
-          }
-          onRefresh={() => {
-            loadDriveData();
-            loadStats();
-          }}
-          refreshing={loadingDrive}
-          onLogout={handleLogout}
-          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-        />
-
-        <main className="flex-1 p-4 lg:p-6 pb-24 max-w-[1600px] w-full mx-auto">
-          <Breadcrumbs
-            breadcrumbs={breadcrumbs}
+          <Sidebar
+            user={currentUser}
             activeView={activeView}
-            isSearching={isSearching}
-            searchQuery={searchQuery}
-            onNavigateFolder={handleNavigateFolder}
+            onSelectView={handleSelectView}
             onNewFolder={() => setNewFolderOpen(true)}
             onTriggerUpload={() => fileInputRef.current?.click()}
+            onOpenAbout={() => setStorageModalOpen(true)}
+            stats={stats}
           />
 
-          <FileBrowser
-            folders={folders}
-            files={files}
-            viewMode={viewMode}
-            loading={loadingDrive}
-            isSearching={isSearching}
-            currentFolderName={currentFolderName}
-            onOpenFolder={handleNavigateFolder}
-            onPreviewFile={setPreviewFile}
-            onDownloadFile={handleDownloadFile}
-            onRename={(kind, item) => setRenameTarget({ kind, item })}
-            onMove={(kind, item) => setMoveTarget({ kind, item })}
-            onDelete={(kind, item) => setDeleteTarget({ kind, item })}
-            onTriggerUpload={() => fileInputRef.current?.click()}
-          />
-        </main>
-      </div>
+          <div className="flex-1 flex flex-col min-w-0 w-full">
+            <TopBar
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              searchCategory={searchCategory}
+              onSearchCategoryChange={setSearchCategory}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              sortBy={sortBy}
+              onSortByChange={setSortBy}
+              sortOrder={sortOrder}
+              onSortOrderToggle={() =>
+                setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"))
+              }
+              onRefresh={() => {
+                loadDriveData();
+                loadStats();
+              }}
+              refreshing={loadingDrive}
+              onLogout={handleLogout}
+              canGoBack={canGoBack}
+              onGoBack={() => handleNavigateFolder(parentFolderCrumb?.id ?? null)}
+              mobileTitle={mobileTitle}
+            />
 
-      {/* Full-window drag & drop glass overlay */}
-      {isDragging && (
-        <div className="fixed inset-0 z-50 bg-sky-950/55 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
-          <div className="aero-glass border-2 border-dashed border-sky-300/60 rounded-3xl px-12 py-10 text-center shadow-2xl">
-            <div className="w-16 h-16 rounded-2xl bg-sky-400/20 border border-sky-300/40 flex items-center justify-center mx-auto mb-4">
-              <UploadCloud className="w-8 h-8 text-sky-300" />
-            </div>
-            <div className="text-lg font-semibold text-white">
-              Drop files to upload
-            </div>
-            <div className="text-sm text-sky-200/80 mt-1">
-              Uploading to{" "}
-              <span className="font-medium text-white">
-                {activeView === "browse" ? currentFolderName : "My Drive"}
-              </span>
-            </div>
+            <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-4 lg:px-6 pt-3.5 pb-[calc(84px+env(safe-area-inset-bottom))] lg:pb-12 min-w-0">
+              <Breadcrumbs
+                breadcrumbs={breadcrumbs}
+                activeView={activeView}
+                isSearching={isSearching}
+                searchQuery={searchQuery}
+                onNavigateFolder={handleNavigateFolder}
+                onNewFolder={() => setNewFolderOpen(true)}
+                onTriggerUpload={() => fileInputRef.current?.click()}
+              />
+
+              <FileBrowser
+                folders={folders}
+                files={files}
+                viewMode={viewMode}
+                loading={loadingDrive}
+                isSearching={isSearching}
+                currentFolderName={currentFolderName}
+                onOpenFolder={handleNavigateFolder}
+                onPreviewFile={setPreviewFile}
+                onDownloadFile={handleDownloadFile}
+                onRename={(kind, item) => setRenameTarget({ kind, item })}
+                onMove={(kind, item) => setMoveTarget({ kind, item })}
+                onDelete={(kind, item) => setDeleteTarget({ kind, item })}
+                onTriggerUpload={() => fileInputRef.current?.click()}
+              />
+            </main>
           </div>
+
+          <BottomNav
+            activeView={activeView}
+            storageOpen={storageModalOpen}
+            onSelectView={handleSelectView}
+            onOpenStorage={() => setStorageModalOpen(true)}
+          />
+
+          {isDragging && (
+            <div className="fixed inset-0 z-50 bg-canvas/90 flex items-center justify-center p-6 pointer-events-none">
+              <div className="bg-surface border-2 border-dashed border-accent rounded-xl px-10 py-8 text-center max-w-sm w-full">
+                <div className="w-11 h-11 rounded-lg bg-surfaceHover border border-hairline flex items-center justify-center mx-auto mb-3">
+                  <Upload className="w-5 h-5 text-accent" strokeWidth={1.5} />
+                </div>
+                <div className="text-sm font-semibold text-ink">
+                  Drop files to upload
+                </div>
+                <div className="text-xs text-inkMuted mt-1 truncate">
+                  Destination:{" "}
+                  <span className="text-ink">
+                    {activeView === "browse" ? currentFolderName : "My Drive"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <UploadQueue
+            items={uploads}
+            onCancel={handleCancelUpload}
+            onDismiss={handleDismissUpload}
+            onClearFinished={handleClearFinishedUploads}
+          />
+
+          <PreviewModal
+            file={previewFile}
+            files={files}
+            onSelectFile={setPreviewFile}
+            onClose={() => setPreviewFile(null)}
+            onDownload={handleDownloadFile}
+          />
+
+          <NewFolderModal
+            open={newFolderOpen}
+            onClose={() => setNewFolderOpen(false)}
+            onCreate={handleCreateFolder}
+          />
+
+          <RenameModal
+            target={renameTarget}
+            onClose={() => setRenameTarget(null)}
+            onRename={handleRenameItem}
+          />
+
+          <MoveModal
+            target={moveTarget}
+            onClose={() => setMoveTarget(null)}
+            onMove={handleMoveItem}
+          />
+
+          <DeleteConfirmModal
+            target={deleteTarget}
+            onClose={() => setDeleteTarget(null)}
+            onDelete={handleDeleteItem}
+          />
+
+          <StorageModal
+            open={storageModalOpen}
+            user={currentUser}
+            stats={stats}
+            onClose={() => setStorageModalOpen(false)}
+            onLogout={handleLogout}
+            onRefresh={() => {
+              loadDriveData();
+              loadStats();
+            }}
+          />
+
+          {toast && (
+            <div
+              className={`fixed bottom-[calc(68px+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg text-xs font-medium bg-surfaceModal border shadow-xl max-w-[90vw] truncate ${
+                toast.tone === "error"
+                  ? "border-[#E5534B]/40 text-[#F28B82]"
+                  : "border-hairline text-ink"
+              }`}
+            >
+              {toast.message}
+            </div>
+          )}
         </div>
       )}
-
-      <UploadQueue
-        items={uploads}
-        onCancel={handleCancelUpload}
-        onDismiss={handleDismissUpload}
-        onClearFinished={handleClearFinishedUploads}
-      />
-
-      <PreviewModal
-        file={previewFile}
-        files={files}
-        onSelectFile={setPreviewFile}
-        onClose={() => setPreviewFile(null)}
-        onDownload={handleDownloadFile}
-      />
-
-      <NewFolderModal
-        open={newFolderOpen}
-        onClose={() => setNewFolderOpen(false)}
-        onCreate={handleCreateFolder}
-      />
-
-      <RenameModal
-        target={renameTarget}
-        onClose={() => setRenameTarget(null)}
-        onRename={handleRenameItem}
-      />
-
-      <MoveModal
-        target={moveTarget}
-        onClose={() => setMoveTarget(null)}
-        onMove={handleMoveItem}
-      />
-
-      <DeleteConfirmModal
-        target={deleteTarget}
-        onClose={() => setDeleteTarget(null)}
-        onDelete={handleDeleteItem}
-      />
-
-      {toast && (
-        <div
-          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl text-xs font-medium aero-glass shadow-xl ${
-            toast.tone === "error"
-              ? "border-rose-400/35 text-rose-200"
-              : "border-sky-400/30 text-slate-100"
-          }`}
-        >
-          {toast.message}
-        </div>
-      )}
-    </div>
+    </>
   );
 }
