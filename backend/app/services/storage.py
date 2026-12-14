@@ -82,13 +82,11 @@ def folder_to_schema(
 
 
 async def ensure_folder_exists(
-    db: AsyncSession, folder_id: Optional[str], owner_id: str
+    db: AsyncSession, folder_id: Optional[str]
 ) -> Optional[Folder]:
     if folder_id is None:
         return None
-    folder = await db.scalar(
-        select(Folder).where(Folder.id == folder_id, Folder.owner_id == owner_id)
-    )
+    folder = await db.get(Folder, folder_id)
     if folder is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -97,10 +95,8 @@ async def ensure_folder_exists(
     return folder
 
 
-async def get_owned_folder(db: AsyncSession, folder_id: str, owner_id: str) -> Folder:
-    folder = await db.scalar(
-        select(Folder).where(Folder.id == folder_id, Folder.owner_id == owner_id)
-    )
+async def get_folder_or_404(db: AsyncSession, folder_id: str) -> Folder:
+    folder = await db.get(Folder, folder_id)
     if folder is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -109,16 +105,13 @@ async def get_owned_folder(db: AsyncSession, folder_id: str, owner_id: str) -> F
     return folder
 
 
-async def get_owned_file(
+async def get_file_or_404(
     db: AsyncSession,
     file_id: str,
-    owner_id: str,
     *,
     required_status: Optional[str] = "ready",
 ) -> FileRecord:
-    stmt = select(FileRecord).where(
-        FileRecord.id == file_id, FileRecord.owner_id == owner_id
-    )
+    stmt = select(FileRecord).where(FileRecord.id == file_id)
     if required_status is not None:
         stmt = stmt.where(FileRecord.status == required_status)
     record = await db.scalar(stmt)
@@ -134,11 +127,9 @@ async def check_duplicate_folder_name(
     db: AsyncSession,
     name: str,
     parent_id: Optional[str],
-    owner_id: str,
     exclude_folder_id: Optional[str] = None,
 ) -> None:
     stmt = select(Folder.id).where(
-        Folder.owner_id == owner_id,
         Folder.name == name,
         Folder.parent_id.is_(None) if parent_id is None else Folder.parent_id == parent_id,
     )
@@ -156,7 +147,6 @@ async def is_descendant_folder(
     db: AsyncSession,
     potential_descendant_id: Optional[str],
     ancestor_id: str,
-    owner_id: str,
 ) -> bool:
     current_id = potential_descendant_id
     visited: set[str] = set()
@@ -167,15 +157,13 @@ async def is_descendant_folder(
             break
         visited.add(current_id)
         current_id = await db.scalar(
-            select(Folder.parent_id).where(
-                Folder.id == current_id, Folder.owner_id == owner_id
-            )
+            select(Folder.parent_id).where(Folder.id == current_id)
         )
     return False
 
 
 async def build_breadcrumbs(
-    db: AsyncSession, folder_id: Optional[str], owner_id: str
+    db: AsyncSession, folder_id: Optional[str]
 ) -> list[BreadcrumbItem]:
     trail: list[BreadcrumbItem] = []
     current_id = folder_id
@@ -184,9 +172,7 @@ async def build_breadcrumbs(
         if current_id in visited:
             break
         visited.add(current_id)
-        folder = await db.scalar(
-            select(Folder).where(Folder.id == current_id, Folder.owner_id == owner_id)
-        )
+        folder = await db.get(Folder, current_id)
         if folder is None:
             break
         trail.append(BreadcrumbItem(id=folder.id, name=folder.name))
@@ -196,16 +182,8 @@ async def build_breadcrumbs(
     return [BreadcrumbItem(id=None, name="My Drive"), *trail]
 
 
-async def build_folder_path_map(
-    db: AsyncSession, owner_id: str
-) -> dict[Optional[str], str]:
-    rows = (
-        await db.execute(
-            select(Folder.id, Folder.name, Folder.parent_id).where(
-                Folder.owner_id == owner_id
-            )
-        )
-    ).all()
+async def build_folder_path_map(db: AsyncSession) -> dict[Optional[str], str]:
+    rows = (await db.execute(select(Folder.id, Folder.name, Folder.parent_id))).all()
     by_id = {row.id: (row.name, row.parent_id) for row in rows}
     cache: dict[Optional[str], str] = {None: "My Drive"}
 
@@ -231,7 +209,7 @@ async def build_folder_path_map(
 
 
 async def get_folder_item_counts(
-    db: AsyncSession, folder_ids: list[str], owner_id: str
+    db: AsyncSession, folder_ids: list[str]
 ) -> dict[str, int]:
     if not folder_ids:
         return {}
@@ -240,7 +218,7 @@ async def get_folder_item_counts(
     child_rows = (
         await db.execute(
             select(Folder.parent_id, func.count(Folder.id))
-            .where(Folder.owner_id == owner_id, Folder.parent_id.in_(folder_ids))
+            .where(Folder.parent_id.in_(folder_ids))
             .group_by(Folder.parent_id)
         )
     ).all()
@@ -251,11 +229,7 @@ async def get_folder_item_counts(
     file_rows = (
         await db.execute(
             select(FileRecord.folder_id, func.count(FileRecord.id))
-            .where(
-                FileRecord.owner_id == owner_id,
-                FileRecord.folder_id.in_(folder_ids),
-                FileRecord.status == "ready",
-            )
+            .where(FileRecord.folder_id.in_(folder_ids), FileRecord.status == "ready")
             .group_by(FileRecord.folder_id)
         )
     ).all()
@@ -267,9 +241,9 @@ async def get_folder_item_counts(
 
 
 async def collect_folder_tree_chunks(
-    db: AsyncSession, root_folder_id: str, owner_id: str
+    db: AsyncSession, root_folder_id: str
 ) -> list[tuple[str, str, int]]:
-    """Collect all (webhook_id, message_id, webhook_index) tuples under an owned folder subtree."""
+    """Collect all (webhook_id, message_id, webhook_index) tuples under a folder subtree."""
     folder_ids: list[str] = []
     queue: deque[str] = deque([root_folder_id])
     seen: set[str] = set()
@@ -281,11 +255,7 @@ async def collect_folder_tree_chunks(
         seen.add(fid)
         folder_ids.append(fid)
         children = (
-            await db.scalars(
-                select(Folder.id).where(
-                    Folder.parent_id == fid, Folder.owner_id == owner_id
-                )
-            )
+            await db.scalars(select(Folder.id).where(Folder.parent_id == fid))
         ).all()
         for child_id in children:
             queue.append(child_id)
@@ -297,10 +267,7 @@ async def collect_folder_tree_chunks(
         await db.execute(
             select(FileChunk.webhook_id, FileChunk.message_id, FileChunk.webhook_index)
             .join(FileRecord, FileChunk.file_id == FileRecord.id)
-            .where(
-                FileRecord.owner_id == owner_id,
-                FileRecord.folder_id.in_(folder_ids),
-            )
+            .where(FileRecord.folder_id.in_(folder_ids))
         )
     ).all()
     return [(row.webhook_id, row.message_id, row.webhook_index) for row in rows]

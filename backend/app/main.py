@@ -11,14 +11,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
-from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import limiter
 from app.config import Settings, get_settings
 from app.database import async_session_factory, dispose_db, get_db, init_db
-from app.routers import auth, drive, files, folders
+from app.routers import drive, files, folders
 from app.services.webhook_pool import WebhookPool
 
 mimetypes.add_type("application/javascript", ".js")
@@ -47,7 +45,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app_settings.get_signing_key()
         await init_db()
         app.state.settings = app_settings
         app.state.session_factory = async_session_factory
@@ -80,15 +77,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         version="2.0.0",
         lifespan=lifespan,
     )
-
-    app.state.limiter = limiter
-
-    @app.exception_handler(RateLimitExceeded)
-    async def _rate_limit_handler(_request: Request, _exc: RateLimitExceeded) -> JSONResponse:
-        return JSONResponse(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            content={"detail": "Too many requests. Please wait and try again."},
-        )
 
     @app.exception_handler(RequestValidationError)
     async def _validation_handler(
@@ -172,7 +160,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             ) from exc
         return {"status": "ok", "database": "connected"}
 
-    app.include_router(auth.router)
     app.include_router(drive.router)
     app.include_router(folders.router)
     app.include_router(files.router)

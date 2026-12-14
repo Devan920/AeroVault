@@ -6,7 +6,6 @@ import {
   ArrowUpDown,
   LayoutGrid,
   List,
-  LogOut,
   RefreshCw,
   Search,
   X,
@@ -26,7 +25,6 @@ export default function TopBar({
   onSortOrderToggle,
   onRefresh,
   refreshing,
-  onLogout,
   canGoBack,
   onGoBack,
   mobileTitle,
@@ -175,16 +173,6 @@ export default function TopBar({
               className={`w-4 h-4 ${refreshing ? "animate-spin text-accent" : ""}`}
               strokeWidth={1.5}
             />
-          </button>
-
-          <button
-            type="button"
-            onClick={onLogout}
-            title="Sign out"
-            aria-label="Sign out"
-            className="w-10 h-10 flex items-center justify-center rounded-lg bg-surface border border-hairline text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors duration-150"
-          >
-            <LogOut className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
       </div>

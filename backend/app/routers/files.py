@@ -22,10 +22,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import get_current_user
 from app.config import Settings, get_settings
 from app.database import get_db
-from app.models import FileChunk, FileRecord, User, utcnow
+from app.models import FileChunk, FileRecord, utcnow
 from app.schemas import (
     ChunkUploadResponse,
     FileResponse,
@@ -37,7 +36,7 @@ from app.schemas import (
 from app.services.storage import (
     ensure_folder_exists,
     file_to_schema,
-    get_owned_file,
+    get_file_or_404,
     parse_http_range,
     resolve_content_headers,
     schedule_remote_cleanup,
@@ -63,7 +62,6 @@ def _guess_mime_type(filename: str, provided: Optional[str]) -> str:
 async def init_chunked_upload(
     body: UploadInitRequest,
     request: Request,
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> UploadInitResponse:
@@ -80,7 +78,7 @@ async def init_chunked_upload(
             detail="File exceeds maximum permitted upload size",
         )
 
-    await ensure_folder_exists(db, body.folder_id, current_user.id)
+    await ensure_folder_exists(db, body.folder_id)
 
     chunk_size = max(1024, settings.chunk_size_bytes)
     total_chunks = math.ceil(body.total_size / chunk_size) if body.total_size > 0 else 0
@@ -91,7 +89,6 @@ async def init_chunked_upload(
         mime_type=mime_type,
         size=body.total_size,
         folder_id=body.folder_id,
-        owner_id=current_user.id,
         status="uploading",
         chunk_size=chunk_size,
         total_chunks=total_chunks,
@@ -152,12 +149,9 @@ async def upload_file_chunk(
     upload_id: str,
     chunk_index: int,
     request: Request,
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ChunkUploadResponse:
-    record = await get_owned_file(
-        db, upload_id, current_user.id, required_status="uploading"
-    )
+    record = await get_file_or_404(db, upload_id, required_status="uploading")
     file_id = record.id
     total_chunks = int(record.total_chunks)
     max_chunk_size = int(record.chunk_size)
@@ -264,12 +258,9 @@ async def upload_file_chunk(
 @router.post("/uploads/{upload_id}/complete", response_model=FileResponse)
 async def complete_chunked_upload(
     upload_id: str,
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> FileResponse:
-    record = await get_owned_file(
-        db, upload_id, current_user.id, required_status=None
-    )
+    record = await get_file_or_404(db, upload_id, required_status=None)
 
     if record.status == "ready":
         return file_to_schema(record)
@@ -309,14 +300,9 @@ async def complete_chunked_upload(
 async def cancel_chunked_upload(
     upload_id: str,
     request: Request,
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    record = await db.scalar(
-        select(FileRecord).where(
-            FileRecord.id == upload_id, FileRecord.owner_id == current_user.id
-        )
-    )
+    record = await db.get(FileRecord, upload_id)
     if record is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -340,13 +326,12 @@ async def upload_single_file(
     request: Request,
     file: UploadFile = File(...),
     folder_id: Optional[str] = Form(default=None),
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
     """Single-request multipart upload endpoint that slices 8 MiB chunks on the server."""
     clean_folder_id = folder_id.strip() if folder_id and folder_id.strip() else None
-    await ensure_folder_exists(db, clean_folder_id, current_user.id)
+    await ensure_folder_exists(db, clean_folder_id)
 
     try:
         filename = sanitize_item_name(file.filename or "untitled")
@@ -361,7 +346,6 @@ async def upload_single_file(
         mime_type=mime_type,
         size=0,
         folder_id=clean_folder_id,
-        owner_id=current_user.id,
         status="uploading",
         chunk_size=chunk_size,
         total_chunks=0,
@@ -412,7 +396,6 @@ async def upload_single_file(
             in_flight.append(asyncio.create_task(_upload_slice(chunk_index, data)))
             chunk_index += 1
 
-            # Bound queued in-memory chunks to keep peak memory usage flat.
             if len(in_flight) >= 4:
                 done_task = in_flight.pop(0)
                 idx, uploaded = await done_task
@@ -502,10 +485,9 @@ async def upload_single_file(
 @router.get("/{file_id}", response_model=FileResponse)
 async def get_file_metadata(
     file_id: str,
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> FileResponse:
-    record = await get_owned_file(db, file_id, current_user.id)
+    record = await get_file_or_404(db, file_id)
     return file_to_schema(record)
 
 
@@ -513,16 +495,15 @@ async def get_file_metadata(
 async def update_file(
     file_id: str,
     body: FileUpdate,
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> FileResponse:
-    record = await get_owned_file(db, file_id, current_user.id)
+    record = await get_file_or_404(db, file_id)
 
     if body.name is not None:
         record.name = body.name
 
     if "folder_id" in body.model_fields_set:
-        await ensure_folder_exists(db, body.folder_id, current_user.id)
+        await ensure_folder_exists(db, body.folder_id)
         record.folder_id = body.folder_id
 
     record.updated_at = utcnow()
@@ -535,10 +516,9 @@ async def update_file(
 async def delete_file(
     file_id: str,
     request: Request,
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    record = await get_owned_file(db, file_id, current_user.id, required_status=None)
+    record = await get_file_or_404(db, file_id, required_status=None)
 
     rows = (
         await db.execute(
@@ -561,10 +541,9 @@ async def stream_file_content(
     request: Request,
     download: bool = Query(default=False),
     range_header: Optional[str] = Header(default=None, alias="Range"),
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    record = await get_owned_file(db, file_id, current_user.id)
+    record = await get_file_or_404(db, file_id)
 
     chunks = list(
         (

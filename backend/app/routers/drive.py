@@ -6,9 +6,8 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import get_current_user
 from app.database import get_db
-from app.models import FileRecord, Folder, User
+from app.models import FileRecord, Folder
 from app.schemas import (
     DriveListingResponse,
     DriveSearchResponse,
@@ -49,22 +48,18 @@ async def list_drive(
     view: Literal["browse", "recent", "media"] = Query(default="browse"),
     sort_by: SortField = Query(default="name"),
     sort_order: SortOrder = Query(default="asc"),
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> DriveListingResponse:
     if view == "recent":
         files = (
             await db.scalars(
                 select(FileRecord)
-                .where(
-                    FileRecord.owner_id == current_user.id,
-                    FileRecord.status == "ready",
-                )
+                .where(FileRecord.status == "ready")
                 .order_by(desc(FileRecord.updated_at))
                 .limit(60)
             )
         ).all()
-        path_map = await build_folder_path_map(db, current_user.id)
+        path_map = await build_folder_path_map(db)
         return DriveListingResponse(
             current_folder=None,
             breadcrumbs=[{"id": None, "name": "Recent"}],
@@ -77,7 +72,6 @@ async def list_drive(
             await db.scalars(
                 select(FileRecord)
                 .where(
-                    FileRecord.owner_id == current_user.id,
                     FileRecord.status == "ready",
                     or_(
                         FileRecord.mime_type.ilike("image/%"),
@@ -88,7 +82,7 @@ async def list_drive(
                 .order_by(_apply_sort(FileRecord, sort_by, sort_order))
             )
         ).all()
-        path_map = await build_folder_path_map(db, current_user.id)
+        path_map = await build_folder_path_map(db)
         return DriveListingResponse(
             current_folder=None,
             breadcrumbs=[{"id": None, "name": "Media"}],
@@ -96,8 +90,8 @@ async def list_drive(
             files=[file_to_schema(f, folder_path=path_map.get(f.folder_id, "My Drive")) for f in files],
         )
 
-    current_folder = await ensure_folder_exists(db, folder_id, current_user.id)
-    breadcrumbs = await build_breadcrumbs(db, folder_id, current_user.id)
+    current_folder = await ensure_folder_exists(db, folder_id)
+    breadcrumbs = await build_breadcrumbs(db, folder_id)
 
     folder_sort = _apply_sort(
         Folder, "name" if sort_by == "size" else sort_by, sort_order
@@ -106,22 +100,20 @@ async def list_drive(
         await db.scalars(
             select(Folder)
             .where(
-                Folder.owner_id == current_user.id,
                 Folder.parent_id.is_(None)
                 if folder_id is None
-                else Folder.parent_id == folder_id,
+                else Folder.parent_id == folder_id
             )
             .order_by(folder_sort)
         )
     ).all()
 
-    counts = await get_folder_item_counts(db, [f.id for f in folders], current_user.id)
+    counts = await get_folder_item_counts(db, [f.id for f in folders])
 
     files = (
         await db.scalars(
             select(FileRecord)
             .where(
-                FileRecord.owner_id == current_user.id,
                 FileRecord.status == "ready",
                 FileRecord.folder_id.is_(None)
                 if folder_id is None
@@ -152,11 +144,10 @@ async def list_drive(
 async def search_drive(
     q: str = Query(default="", max_length=200),
     category: Literal["all", "image", "video", "audio", "document"] = Query(default="all"),
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> DriveSearchResponse:
     term = q.strip()
-    path_map = await build_folder_path_map(db, current_user.id)
+    path_map = await build_folder_path_map(db)
 
     folders: list[Folder] = []
     if category == "all" and term:
@@ -164,20 +155,14 @@ async def search_drive(
             (
                 await db.scalars(
                     select(Folder)
-                    .where(
-                        Folder.owner_id == current_user.id,
-                        Folder.name.ilike(f"%{term}%"),
-                    )
+                    .where(Folder.name.ilike(f"%{term}%"))
                     .order_by(asc(func.lower(Folder.name)))
                     .limit(40)
                 )
             ).all()
         )
 
-    file_stmt = select(FileRecord).where(
-        FileRecord.owner_id == current_user.id,
-        FileRecord.status == "ready",
-    )
+    file_stmt = select(FileRecord).where(FileRecord.status == "ready")
     if term:
         file_stmt = file_stmt.where(FileRecord.name.ilike(f"%{term}%"))
 
@@ -199,7 +184,7 @@ async def search_drive(
                 filtered_files.append(f)
         files = filtered_files
 
-    counts = await get_folder_item_counts(db, [f.id for f in folders], current_user.id)
+    counts = await get_folder_item_counts(db, [f.id for f in folders])
     return DriveSearchResponse(
         query=term,
         folders=[
@@ -219,22 +204,11 @@ async def search_drive(
 
 @router.get("/stats", response_model=DriveStatsResponse)
 async def drive_stats(
-    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> DriveStatsResponse:
-    total_folders = int(
-        await db.scalar(
-            select(func.count(Folder.id)).where(Folder.owner_id == current_user.id)
-        )
-        or 0
-    )
+    total_folders = int(await db.scalar(select(func.count(Folder.id))) or 0)
     files = (
-        await db.scalars(
-            select(FileRecord).where(
-                FileRecord.owner_id == current_user.id,
-                FileRecord.status == "ready",
-            )
-        )
+        await db.scalars(select(FileRecord).where(FileRecord.status == "ready"))
     ).all()
 
     breakdown: dict[str, int] = {

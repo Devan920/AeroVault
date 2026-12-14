@@ -1,45 +1,9 @@
-const TOKEN_KEY = "aerovault_access_token";
 const PART_CONCURRENCY = 4;
 const PART_MAX_RETRIES = 2;
 
 const DEFAULT_HEADERS = {
   "X-Requested-With": "XMLHttpRequest",
 };
-
-let unauthorizedHandler = null;
-
-export function setUnauthorizedHandler(fn) {
-  unauthorizedHandler = fn;
-}
-
-export function getStoredToken() {
-  try {
-    return localStorage.getItem(TOKEN_KEY) || "";
-  } catch {
-    return "";
-  }
-}
-
-export function setStoredToken(token) {
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(TOKEN_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export function clearStoredToken() {
-  setStoredToken("");
-}
-
-function handleUnauthorized() {
-  clearStoredToken();
-  if (unauthorizedHandler) unauthorizedHandler();
-}
 
 function sanitizeErrorMessage(raw, status) {
   const msg = String(raw || "");
@@ -52,20 +16,15 @@ function sanitizeErrorMessage(raw, status) {
   return msg;
 }
 
-function buildAuthHeaders(extra = {}) {
-  const headers = {
+function buildHeaders(extra = {}) {
+  return {
     ...DEFAULT_HEADERS,
     ...extra,
   };
-  const token = getStoredToken();
-  if (token && !headers.Authorization) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
 }
 
-async function apiRequest(path, options = {}, { skipAuthRedirect = false } = {}) {
-  const headers = buildAuthHeaders(options.headers || {});
+async function apiRequest(path, options = {}) {
+  const headers = buildHeaders(options.headers || {});
   if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
@@ -75,10 +34,6 @@ async function apiRequest(path, options = {}, { skipAuthRedirect = false } = {})
     ...options,
     headers,
   });
-
-  if (response.status === 401 && !skipAuthRedirect) {
-    handleUnauthorized();
-  }
 
   if (response.status === 204) {
     return null;
@@ -100,44 +55,6 @@ async function apiRequest(path, options = {}, { skipAuthRedirect = false } = {})
 }
 
 export const api = {
-  getAuthConfig: () => apiRequest("/api/auth/config", {}, { skipAuthRedirect: true }),
-
-  register: async ({ email, username, password }) => {
-    const res = await apiRequest(
-      "/api/auth/register",
-      {
-        method: "POST",
-        body: JSON.stringify({ email, username, password }),
-      },
-      { skipAuthRedirect: true }
-    );
-    if (res?.access_token) setStoredToken(res.access_token);
-    return res;
-  },
-
-  login: async ({ email, password }) => {
-    const res = await apiRequest(
-      "/api/auth/login",
-      {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      },
-      { skipAuthRedirect: true }
-    );
-    if (res?.access_token) setStoredToken(res.access_token);
-    return res;
-  },
-
-  getMe: () => apiRequest("/api/auth/me", {}, { skipAuthRedirect: true }),
-
-  logout: async () => {
-    try {
-      await apiRequest("/api/auth/logout", { method: "POST" }, { skipAuthRedirect: true });
-    } finally {
-      clearStoredToken();
-    }
-  },
-
   listDrive: ({ folderId = null, view = "browse", sortBy = "name", sortOrder = "asc" } = {}) => {
     const params = new URLSearchParams({ view, sort_by: sortBy, sort_order: sortOrder });
     if (folderId) params.set("folder_id", folderId);
@@ -181,9 +98,8 @@ export const api = {
   fetchTextPreview: async (fileId) => {
     const response = await fetch(`/api/files/${fileId}/content`, {
       credentials: "include",
-      headers: buildAuthHeaders(),
+      headers: buildHeaders(),
     });
-    if (response.status === 401) handleUnauthorized();
     if (!response.ok) throw new Error("Failed to load file preview");
     return response.text();
   },
@@ -191,9 +107,8 @@ export const api = {
   fetchPdfBlobUrl: async (fileId) => {
     const response = await fetch(`/api/files/${fileId}/content`, {
       credentials: "include",
-      headers: buildAuthHeaders(),
+      headers: buildHeaders(),
     });
-    if (response.status === 401) handleUnauthorized();
     if (!response.ok) throw new Error("Failed to load document preview");
     const blob = await response.blob();
     return URL.createObjectURL(blob);
@@ -212,10 +127,6 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
     xhr.withCredentials = true;
     xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    const token = getStoredToken();
-    if (token) {
-      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-    }
 
     const onAbort = () => {
       xhr.abort();
@@ -234,7 +145,6 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
 
     xhr.onload = () => {
       if (signal) signal.removeEventListener("abort", onAbort);
-      if (xhr.status === 401) handleUnauthorized();
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           resolve(JSON.parse(xhr.responseText));

@@ -10,26 +10,16 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.auth import limiter
 from app.config import Settings, get_settings
 from app.database import create_engine_from_url, dispose_db, get_db, init_db
 from app.main import create_app
-from app.models import FileChunk, User
+from app.models import FileChunk
 
 
 @pytest.mark.asyncio
-async def test_multi_user_auth_bcrypt_rate_limit_and_headers(
+async def test_open_access_health_and_security_headers(
     client: httpx.AsyncClient,
-    test_app,
 ) -> None:
-    _app, session_factory, test_settings = test_app
-
-    # Unauthenticated endpoints must return 401
-    assert (await client.get("/api/drive")).status_code == 401
-    assert (await client.get("/api/auth/me")).status_code == 401
-    assert (await client.post("/api/folders", json={"name": "Nope"})).status_code == 401
-
-    # Health check & security headers
     health = await client.get("/api/health")
     assert health.status_code == 200
     assert health.json() == {"status": "ok", "database": "connected"}
@@ -38,160 +28,26 @@ async def test_multi_user_auth_bcrypt_rate_limit_and_headers(
     assert health.headers["referrer-policy"] == "strict-origin-when-cross-origin"
     assert "camera=()" in health.headers["permissions-policy"]
 
-    # Auth config before first user
-    cfg_before = (await client.get("/api/auth/config")).json()
-    assert cfg_before == {"allow_registration": True, "has_users": False}
+    drive = await client.get("/api/drive")
+    assert drive.status_code == 200
+    assert drive.json()["folders"] == []
+    assert drive.json()["files"] == []
 
-    # First registered user receives admin role & hashed bcrypt password
-    reg1 = await client.post(
-        "/api/auth/register",
-        json={
-            "email": "Admin@Example.com",
-            "username": "Deva",
-            "password": "StrongPassword123!",
-        },
-    )
-    assert reg1.status_code == 201
-    reg1_data = reg1.json()
-    assert reg1_data["authenticated"] is True
-    assert reg1_data["user"]["email"] == "admin@example.com"
-    assert reg1_data["user"]["role"] == "admin"
-    assert "drive_session" in reg1.cookies
+    stats = await client.get("/api/drive/stats")
+    assert stats.status_code == 200
+    stats_json = stats.json()
+    assert stats_json["total_files"] == 0
+    assert stats_json["total_folders"] == 0
+    assert stats_json["total_bytes"] == 0
+    assert isinstance(stats_json["category_breakdown"], dict)
 
-    async with session_factory() as db:
-        db_user = await db.scalar(select(User).where(User.email == "admin@example.com"))
-        assert db_user is not None
-        assert db_user.password_hash.startswith("$2b$")
-        assert db_user.password_hash != "StrongPassword123!"
-
-    # /api/auth/me works with Bearer or cookie
-    me_res = await client.get(
-        "/api/auth/me",
-        headers={"Authorization": f"Bearer {reg1_data['access_token']}"},
-    )
-    assert me_res.status_code == 200
-    assert me_res.json()["username"] == "Deva"
-
-    # Second user receives standard 'user' role
-    reg2 = await client.post(
-        "/api/auth/register",
-        json={
-            "email": "second@example.com",
-            "username": "Second",
-            "password": "AnotherPassword123!",
-        },
-    )
-    assert reg2.status_code == 201
-    assert reg2.json()["user"]["role"] == "user"
-
-    # Duplicate email rejected
-    dup = await client.post(
-        "/api/auth/register",
-        json={
-            "email": "admin@example.com",
-            "username": "Dup",
-            "password": "StrongPassword123!",
-        },
-    )
-    assert dup.status_code == 409
-
-    # Registration lock flag prevents new signups
-    test_settings.allow_registration = False
-    locked_reg = await client.post(
-        "/api/auth/register",
-        json={
-            "email": "third@example.com",
-            "username": "Third",
-            "password": "StrongPassword123!",
-        },
-    )
-    assert locked_reg.status_code == 403
-
-    # Wrong password returns 401 and triggers slowapi rate limit after 10 attempts/minute
-    limiter.reset()
-    for _ in range(10):
-        bad = await client.post(
-            "/api/auth/login",
-            json={"email": "admin@example.com", "password": "wrong-password"},
-        )
-        assert bad.status_code == 401
-
-    throttled = await client.post(
-        "/api/auth/login",
-        json={"email": "admin@example.com", "password": "StrongPassword123!"},
-    )
-    assert throttled.status_code == 429
-
-    limiter.reset()
-    ok_login = await client.post(
-        "/api/auth/login",
-        json={"email": "admin@example.com", "password": "StrongPassword123!"},
-    )
-    assert ok_login.status_code == 200
-    assert ok_login.json()["user"]["email"] == "admin@example.com"
-
-    logout = await client.post("/api/auth/logout")
-    assert logout.status_code == 200
-    assert logout.json()["authenticated"] is False
+    created = await client.post("/api/folders", json={"name": "DirectAccess"})
+    assert created.status_code == 201
+    assert created.json()["name"] == "DirectAccess"
 
 
 @pytest.mark.asyncio
-async def test_owner_isolation_across_users(
-    client: httpx.AsyncClient,
-    mock_discord,
-) -> None:
-    u1 = (
-        await client.post(
-            "/api/auth/register",
-            json={
-                "email": "user1@example.com",
-                "username": "UserOne",
-                "password": "PasswordOne123!",
-            },
-        )
-    ).json()
-    u2 = (
-        await client.post(
-            "/api/auth/register",
-            json={
-                "email": "user2@example.com",
-                "username": "UserTwo",
-                "password": "PasswordTwo123!",
-            },
-        )
-    ).json()
-
-    h1 = {"Authorization": f"Bearer {u1['access_token']}"}
-    h2 = {"Authorization": f"Bearer {u2['access_token']}"}
-
-    folder = (
-        await client.post("/api/folders", json={"name": "PrivateDocs"}, headers=h1)
-    ).json()
-    uploaded = (
-        await client.post(
-            "/api/files/upload",
-            data={"folder_id": folder["id"]},
-            files={"file": ("secret.txt", b"private-data", "text/plain")},
-            headers=h1,
-        )
-    ).json()
-
-    # User 2 sees empty drive and cannot read/modify/stream/delete User 1's items
-    u2_drive = (await client.get("/api/drive", headers=h2)).json()
-    assert u2_drive["folders"] == []
-    assert u2_drive["files"] == []
-    assert (await client.get(f"/api/files/{uploaded['id']}", headers=h2)).status_code == 404
-    assert (await client.get(f"/api/files/{uploaded['id']}/content", headers=h2)).status_code == 404
-    assert (
-        await client.patch(
-            f"/api/folders/{folder['id']}", json={"name": "Stolen"}, headers=h2
-        )
-    ).status_code == 404
-    assert (await client.delete(f"/api/files/{uploaded['id']}", headers=h2)).status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_legacy_sqlite_migration_preserves_files_and_claims_for_first_admin(
+async def test_legacy_sqlite_migration_preserves_files_directly(
     tmp_path: Path,
 ) -> None:
     legacy_db = tmp_path / "legacy.db"
@@ -238,11 +94,8 @@ async def test_legacy_sqlite_migration_preserves_files_and_claims_for_first_admi
     con.commit()
     con.close()
 
-    limiter.reset()
     mig_settings = Settings(
         ENVIRONMENT="development",
-        JWT_SECRET="migration-test-jwt-secret-with-32-bytes",
-        ALLOW_REGISTRATION=True,
         database_url=f"sqlite+aiosqlite:///{legacy_db.as_posix()}",
         static_dir="",
     )
@@ -264,44 +117,25 @@ async def test_legacy_sqlite_migration_preserves_files_and_claims_for_first_admi
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as ac:
-        reg = await ac.post(
-            "/api/auth/register",
-            json={
-                "email": "first@example.com",
-                "username": "FirstAdmin",
-                "password": "AdminPassword123!",
-            },
-        )
-        assert reg.status_code == 201
-        assert reg.json()["user"]["role"] == "admin"
-        headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
-
-        root = (await ac.get("/api/drive", headers=headers)).json()
+        root = (await ac.get("/api/drive")).json()
         assert [f["name"] for f in root["folders"]] == ["LegacyFolder"]
 
-        inside = (await ac.get("/api/drive?folder_id=f1", headers=headers)).json()
+        inside = (await ac.get("/api/drive?folder_id=f1")).json()
         assert [f["name"] for f in inside["files"]] == ["legacy.bin"]
 
     await dispose_db(mig_engine)
 
 
 @pytest.mark.asyncio
-async def test_production_requires_strong_jwt_secret() -> None:
-    prod_settings = Settings(ENVIRONMENT="production", JWT_SECRET="")
-    with pytest.raises(RuntimeError):
-        prod_settings.get_signing_key()
-
-
-@pytest.mark.asyncio
 async def test_chunked_upload_round_robin_and_range_streaming(
-    auth_client: httpx.AsyncClient,
+    client: httpx.AsyncClient,
     test_app,
     mock_discord,
 ) -> None:
     _app, session_factory, _settings = test_app
     payload = bytes((i * 37) % 256 for i in range(4500))
 
-    init_res = await auth_client.post(
+    init_res = await client.post(
         "/api/files/uploads/init",
         json={
             "filename": "sample-video.mp4",
@@ -319,14 +153,14 @@ async def test_chunked_upload_round_robin_and_range_streaming(
 
     for idx in range(5):
         piece = payload[idx * chunk_size : (idx + 1) * chunk_size]
-        chunk_res = await auth_client.put(
+        chunk_res = await client.put(
             f"/api/files/uploads/{upload_id}/chunks/{idx}",
             files={"chunk": (f"part_{idx}.bin", piece, "application/octet-stream")},
         )
         assert chunk_res.status_code == 200
         assert chunk_res.json()["uploaded_chunks"] == idx + 1
 
-    complete_res = await auth_client.post(f"/api/files/uploads/{upload_id}/complete")
+    complete_res = await client.post(f"/api/files/uploads/{upload_id}/complete")
     assert complete_res.status_code == 200
     file_meta = complete_res.json()
     assert file_meta["name"] == "sample-video.mp4"
@@ -352,17 +186,17 @@ async def test_chunked_upload_round_robin_and_range_streaming(
         assert [c.webhook_index for c in db_chunks] == [0, 1, 2, 3, 0]
         assert all(bool(c.message_id) for c in db_chunks)
 
-    head_res = await auth_client.head(f"/api/files/{upload_id}/content")
+    head_res = await client.head(f"/api/files/{upload_id}/content")
     assert head_res.status_code == 200
     assert head_res.headers["accept-ranges"] == "bytes"
     assert head_res.headers["content-length"] == "4500"
 
-    full_res = await auth_client.get(f"/api/files/{upload_id}/content?download=1")
+    full_res = await client.get(f"/api/files/{upload_id}/content?download=1")
     assert full_res.status_code == 200
     assert "attachment;" in full_res.headers["content-disposition"]
     assert full_res.content == payload
 
-    range_res = await auth_client.get(
+    range_res = await client.get(
         f"/api/files/{upload_id}/content",
         headers={"Range": "bytes=900-2200"},
     )
@@ -371,7 +205,7 @@ async def test_chunked_upload_round_robin_and_range_streaming(
     assert range_res.headers["content-length"] == str(2200 - 900 + 1)
     assert range_res.content == payload[900:2201]
 
-    bad_range = await auth_client.get(
+    bad_range = await client.get(
         f"/api/files/{upload_id}/content",
         headers={"Range": "bytes=5000-6000"},
     )
@@ -380,9 +214,9 @@ async def test_chunked_upload_round_robin_and_range_streaming(
 
 @pytest.mark.asyncio
 async def test_inline_xss_sanitization_and_path_traversal(
-    auth_client: httpx.AsyncClient,
+    client: httpx.AsyncClient,
 ) -> None:
-    res = await auth_client.post(
+    res = await client.post(
         "/api/files/upload",
         files={"file": ("../../payload.html", b"<script>alert(1)</script>", "text/html")},
     )
@@ -390,13 +224,13 @@ async def test_inline_xss_sanitization_and_path_traversal(
     meta = res.json()
     assert meta["name"] == "payload.html"
 
-    inline = await auth_client.get(f"/api/files/{meta['id']}/content")
+    inline = await client.get(f"/api/files/{meta['id']}/content")
     assert inline.status_code == 200
     assert inline.headers["content-type"].startswith("text/plain")
     assert "payload.txt" in inline.headers["content-disposition"]
     assert "sandbox" in inline.headers["content-security-policy"]
 
-    dl = await auth_client.get(f"/api/files/{meta['id']}/content?download=1")
+    dl = await client.get(f"/api/files/{meta['id']}/content?download=1")
     assert dl.status_code == 200
     assert "attachment;" in dl.headers["content-disposition"]
     assert "payload.html" in dl.headers["content-disposition"]
@@ -404,7 +238,7 @@ async def test_inline_xss_sanitization_and_path_traversal(
 
 @pytest.mark.asyncio
 async def test_webhook_429_rotates_and_expired_url_auto_refreshes(
-    auth_client: httpx.AsyncClient,
+    client: httpx.AsyncClient,
     test_app,
     mock_discord,
 ) -> None:
@@ -412,7 +246,7 @@ async def test_webhook_429_rotates_and_expired_url_auto_refreshes(
     mock_discord.rate_limit_once_webhook = "wh1"
     data = b"hello-world-chunked-content-" * 80
 
-    upload_res = await auth_client.post(
+    upload_res = await client.post(
         "/api/files/upload",
         files={"file": ("notes.txt", data, "text/plain")},
     )
@@ -433,7 +267,7 @@ async def test_webhook_429_rotates_and_expired_url_auto_refreshes(
         chunks[1].url_expires_at = None
         await db.commit()
 
-    stream_res = await auth_client.get(f"/api/files/{file_id}/content")
+    stream_res = await client.get(f"/api/files/{file_id}/content")
     assert stream_res.status_code == 200
     assert stream_res.content == data
     assert len(mock_discord.refreshed) == 2
@@ -449,32 +283,32 @@ async def test_webhook_429_rotates_and_expired_url_auto_refreshes(
 
 @pytest.mark.asyncio
 async def test_folders_hierarchy_move_search_and_cascade_delete(
-    auth_client: httpx.AsyncClient,
+    client: httpx.AsyncClient,
     mock_discord,
 ) -> None:
     root_folder = (
-        await auth_client.post("/api/folders", json={"name": "Projects"})
+        await client.post("/api/folders", json={"name": "Projects"})
     ).json()
     sub_folder = (
-        await auth_client.post(
+        await client.post(
             "/api/folders",
             json={"name": "Media", "parent_id": root_folder["id"]},
         )
     ).json()
 
-    dup = await auth_client.post(
+    dup = await client.post(
         "/api/folders",
         json={"name": "Media", "parent_id": root_folder["id"]},
     )
     assert dup.status_code == 409
 
-    bad_move = await auth_client.patch(
+    bad_move = await client.patch(
         f"/api/folders/{root_folder['id']}",
         json={"parent_id": sub_folder["id"]},
     )
     assert bad_move.status_code == 400
 
-    up = await auth_client.post(
+    up = await client.post(
         "/api/files/upload",
         data={"folder_id": sub_folder["id"]},
         files={"file": ("cover.png", b"\x89PNG\r\n\x1a\n" + b"x" * 1500, "image/png")},
@@ -483,7 +317,7 @@ async def test_folders_hierarchy_move_search_and_cascade_delete(
     file_id = up.json()["id"]
 
     listing = (
-        await auth_client.get(f"/api/drive?folder_id={sub_folder['id']}")
+        await client.get(f"/api/drive?folder_id={sub_folder['id']}")
     ).json()
     assert [b["name"] for b in listing["breadcrumbs"]] == [
         "My Drive",
@@ -493,17 +327,17 @@ async def test_folders_hierarchy_move_search_and_cascade_delete(
     assert len(listing["files"]) == 1
 
     search_res = (
-        await auth_client.get("/api/drive/search?q=cover")
+        await client.get("/api/drive/search?q=cover")
     ).json()
     assert len(search_res["files"]) == 1
     assert search_res["files"][0]["folder_path"] == "My Drive / Projects / Media"
 
-    stats = (await auth_client.get("/api/drive/stats")).json()
+    stats = (await client.get("/api/drive/stats")).json()
     assert stats["total_files"] == 1
     assert stats["total_folders"] == 2
     assert stats["total_bytes"] == 1508
 
-    moved = await auth_client.patch(
+    moved = await client.patch(
         f"/api/files/{file_id}",
         json={"folder_id": None, "name": "hero-cover.png"},
     )
@@ -511,26 +345,26 @@ async def test_folders_hierarchy_move_search_and_cascade_delete(
     assert moved.json()["folder_id"] is None
     assert moved.json()["name"] == "hero-cover.png"
 
-    await auth_client.patch(
+    await client.patch(
         f"/api/files/{file_id}",
         json={"folder_id": sub_folder["id"]},
     )
-    del_res = await auth_client.delete(f"/api/folders/{root_folder['id']}")
+    del_res = await client.delete(f"/api/folders/{root_folder['id']}")
     assert del_res.status_code == 204
     await asyncio.sleep(0.05)
 
     assert len(mock_discord.deleted) == 2
-    after_stats = (await auth_client.get("/api/drive/stats")).json()
+    after_stats = (await client.get("/api/drive/stats")).json()
     assert after_stats["total_files"] == 0
     assert after_stats["total_folders"] == 0
 
 
 @pytest.mark.asyncio
 async def test_zero_byte_file_and_cancel_upload(
-    auth_client: httpx.AsyncClient,
+    client: httpx.AsyncClient,
     mock_discord,
 ) -> None:
-    init_zero = await auth_client.post(
+    init_zero = await client.post(
         "/api/files/uploads/init",
         json={"filename": "empty.txt", "mime_type": "text/plain", "total_size": 0},
     )
@@ -538,22 +372,22 @@ async def test_zero_byte_file_and_cancel_upload(
     zero_id = init_zero.json()["upload_id"]
     assert init_zero.json()["total_chunks"] == 0
 
-    done = await auth_client.post(f"/api/files/uploads/{zero_id}/complete")
+    done = await client.post(f"/api/files/uploads/{zero_id}/complete")
     assert done.status_code == 200
-    content = await auth_client.get(f"/api/files/{zero_id}/content")
+    content = await client.get(f"/api/files/{zero_id}/content")
     assert content.status_code == 200
     assert content.content == b""
 
-    init_cancel = await auth_client.post(
+    init_cancel = await client.post(
         "/api/files/uploads/init",
         json={"filename": "aborted.bin", "total_size": 2048},
     )
     cid = init_cancel.json()["upload_id"]
-    await auth_client.put(
+    await client.put(
         f"/api/files/uploads/{cid}/chunks/0",
         files={"chunk": ("part_0.bin", b"a" * 1024, "application/octet-stream")},
     )
-    cancel_res = await auth_client.delete(f"/api/files/uploads/{cid}")
+    cancel_res = await client.delete(f"/api/files/uploads/{cid}")
     assert cancel_res.status_code == 204
     await asyncio.sleep(0.05)
     assert len(mock_discord.deleted) == 1
@@ -561,10 +395,10 @@ async def test_zero_byte_file_and_cancel_upload(
 
 @pytest.mark.asyncio
 async def test_parallel_raw_binary_chunk_uploads(
-    auth_client: httpx.AsyncClient,
+    client: httpx.AsyncClient,
 ) -> None:
     payload = bytes((i * 19 + 7) % 256 for i in range(4200))
-    init_res = await auth_client.post(
+    init_res = await client.post(
         "/api/files/uploads/init",
         json={
             "filename": "parallel-binary.bin",
@@ -580,7 +414,7 @@ async def test_parallel_raw_binary_chunk_uploads(
 
     async def _send_raw(idx: int) -> httpx.Response:
         piece = payload[idx * csize : (idx + 1) * csize]
-        return await auth_client.put(
+        return await client.put(
             f"/api/files/uploads/{uid}/chunks/{idx}",
             content=piece,
             headers={"Content-Type": "application/octet-stream"},
@@ -589,11 +423,11 @@ async def test_parallel_raw_binary_chunk_uploads(
     responses = await asyncio.gather(*(_send_raw(i) for i in range(total_chunks)))
     assert all(r.status_code == 200 for r in responses)
 
-    done = await auth_client.post(f"/api/files/uploads/{uid}/complete")
+    done = await client.post(f"/api/files/uploads/{uid}/complete")
     assert done.status_code == 200
     assert done.json()["size"] == len(payload)
 
-    downloaded = await auth_client.get(f"/api/files/{uid}/content")
+    downloaded = await client.get(f"/api/files/{uid}/content")
     assert downloaded.status_code == 200
     assert downloaded.content == payload
 
@@ -607,7 +441,6 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
     pwa_settings = Settings(
         ENVIRONMENT="development",
         discord_webhook_urls="",
-        jwt_secret="secret-key-for-pwa-test-with-32-bytes",
         database_url=f"sqlite+aiosqlite:///{(tmp_path / 'pwa.db').as_posix()}",
         static_dir=str(built_dist),
     )
@@ -633,11 +466,14 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         sw_res = await ac.get("/service-worker.js")
         assert sw_res.status_code == 200
         assert "javascript" in sw_res.headers["content-type"].lower()
-        assert "aerovault-shell-v4" in sw_res.text
+        assert "aerovault-shell-v5" in sw_res.text
 
         index_res = await ac.get("/")
         assert index_res.status_code == 200
         assert 'rel="manifest"' in index_res.text
+
+        asset_js = next((built_dist / "assets").glob("*.js"))
+        assert "/api/auth" not in asset_js.read_text(encoding="utf-8")
 
         missing_api = await ac.get("/api/does-not-exist")
         assert missing_api.status_code == 404

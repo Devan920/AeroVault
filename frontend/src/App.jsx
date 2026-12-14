@@ -1,12 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
-import {
-  api,
-  clearStoredToken,
-  setUnauthorizedHandler,
-  uploadFile,
-} from "./api/client";
-import AuthScreen from "./components/AuthScreen";
+import { api, uploadFile } from "./api/client";
 import BottomNav from "./components/BottomNav";
 import Breadcrumbs from "./components/Breadcrumbs";
 import FileBrowser from "./components/FileBrowser";
@@ -34,8 +28,6 @@ export default function App() {
       return true;
     }
   });
-  const [authChecking, setAuthChecking] = useState(true);
-  const [currentUser, setCurrentUser] = useState(null);
 
   const [activeView, setActiveView] = useState("browse");
   const [currentFolderId, setCurrentFolderId] = useState(null);
@@ -69,8 +61,6 @@ export default function App() {
   const pendingUploadQueueRef = useRef([]);
   const activeFileUploadsRef = useRef(0);
 
-  const authenticated = Boolean(currentUser);
-
   const handleSplashComplete = useCallback(() => {
     try {
       sessionStorage.setItem(SPLASH_SESSION_KEY, "1");
@@ -79,21 +69,6 @@ export default function App() {
     }
     setShowSplash(false);
   }, []);
-
-  const resetToSignIn = useCallback(() => {
-    clearStoredToken();
-    setCurrentUser(null);
-    setFolders([]);
-    setFiles([]);
-    setStats(null);
-    setPreviewFile(null);
-    setStorageModalOpen(false);
-  }, []);
-
-  useEffect(() => {
-    setUnauthorizedHandler(resetToSignIn);
-    return () => setUnauthorizedHandler(null);
-  }, [resetToSignIn]);
 
   const showToast = useCallback((message, tone = "info") => {
     setToast({ id: Date.now(), message, tone });
@@ -133,7 +108,6 @@ export default function App() {
   const isSearching = Boolean(searchQuery.trim()) || searchCategory !== "all";
 
   const loadDriveData = useCallback(async () => {
-    if (!authenticated) return;
     setLoadingDrive(true);
     try {
       if (isSearching) {
@@ -152,14 +126,11 @@ export default function App() {
         setFiles(res.files);
       }
     } catch (err) {
-      if (err.status !== 401) {
-        showToast(err.message || "Failed to load drive", "error");
-      }
+      showToast(err.message || "Failed to load drive", "error");
     } finally {
       setLoadingDrive(false);
     }
   }, [
-    authenticated,
     isSearching,
     searchQuery,
     searchCategory,
@@ -171,47 +142,16 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    api
-      .getMe()
-      .then((user) => setCurrentUser(user))
-      .catch(() => {
-        clearStoredToken();
-        setCurrentUser(null);
-      })
-      .finally(() => setAuthChecking(false));
-  }, []);
-
-  useEffect(() => {
-    if (!authenticated) return;
     const delay = isSearching ? 220 : 0;
     const timer = setTimeout(() => {
       loadDriveData();
     }, delay);
     return () => clearTimeout(timer);
-  }, [authenticated, isSearching, loadDriveData]);
+  }, [isSearching, loadDriveData]);
 
   useEffect(() => {
-    if (authenticated) loadStats();
-  }, [authenticated, loadStats]);
-
-  async function handleSignIn(credentials) {
-    const res = await api.login(credentials);
-    setCurrentFolderId(null);
-    setActiveView("browse");
-    setCurrentUser(res.user);
-  }
-
-  async function handleRegister(payload) {
-    const res = await api.register(payload);
-    setCurrentFolderId(null);
-    setActiveView("browse");
-    setCurrentUser(res.user);
-  }
-
-  async function handleLogout() {
-    await api.logout();
-    resetToSignIn();
-  }
+    loadStats();
+  }, [loadStats]);
 
   const handleNavigateFolder = (folderId) => {
     setSearchQuery("");
@@ -406,7 +346,6 @@ export default function App() {
   };
 
   const handleDragEnter = (e) => {
-    if (!authenticated) return;
     if (!e.dataTransfer?.types?.includes("Files")) return;
     e.preventDefault();
     dragCounterRef.current += 1;
@@ -414,14 +353,12 @@ export default function App() {
   };
 
   const handleDragOver = (e) => {
-    if (!authenticated) return;
     if (!e.dataTransfer?.types?.includes("Files")) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
   };
 
   const handleDragLeave = (e) => {
-    if (!authenticated) return;
     e.preventDefault();
     dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
     if (dragCounterRef.current === 0) {
@@ -430,7 +367,6 @@ export default function App() {
   };
 
   const handleDrop = (e) => {
-    if (!authenticated) return;
     e.preventDefault();
     dragCounterRef.current = 0;
     setIsDragging(false);
@@ -459,65 +395,56 @@ export default function App() {
     <>
       {showSplash && <SplashScreen onComplete={handleSplashComplete} />}
 
-      {authChecking ? (
-        <div className="min-h-screen min-h-[100dvh] bg-canvas flex items-center justify-center text-inkMuted text-sm">
-          Loading...
-        </div>
-      ) : !authenticated ? (
-        <AuthScreen onSignIn={handleSignIn} onRegister={handleRegister} />
-      ) : (
-        <div
-          className="min-h-screen min-h-[100dvh] bg-canvas text-ink flex w-full max-w-[100vw] overflow-x-hidden relative"
-          onDragEnter={handleDragEnter}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              enqueueUploads(e.target.files);
-              e.target.value = "";
+      <div
+        className="min-h-screen min-h-[100dvh] bg-canvas text-ink flex w-full max-w-[100vw] overflow-x-hidden relative"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            enqueueUploads(e.target.files);
+            e.target.value = "";
+          }}
+        />
+
+        <Sidebar
+          activeView={activeView}
+          onSelectView={handleSelectView}
+          onNewFolder={() => setNewFolderOpen(true)}
+          onTriggerUpload={() => fileInputRef.current?.click()}
+          onOpenAbout={() => setStorageModalOpen(true)}
+          stats={stats}
+        />
+
+        <div className="flex-1 flex flex-col min-w-0 w-full">
+          <TopBar
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchCategory={searchCategory}
+            onSearchCategoryChange={setSearchCategory}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            sortBy={sortBy}
+            onSortByChange={setSortBy}
+            sortOrder={sortOrder}
+            onSortOrderToggle={() =>
+              setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"))
+            }
+            onRefresh={() => {
+              loadDriveData();
+              loadStats();
             }}
+            refreshing={loadingDrive}
+            canGoBack={canGoBack}
+            onGoBack={() => handleNavigateFolder(parentFolderCrumb?.id ?? null)}
+            mobileTitle={mobileTitle}
           />
-
-          <Sidebar
-            user={currentUser}
-            activeView={activeView}
-            onSelectView={handleSelectView}
-            onNewFolder={() => setNewFolderOpen(true)}
-            onTriggerUpload={() => fileInputRef.current?.click()}
-            onOpenAbout={() => setStorageModalOpen(true)}
-            stats={stats}
-          />
-
-          <div className="flex-1 flex flex-col min-w-0 w-full">
-            <TopBar
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              searchCategory={searchCategory}
-              onSearchCategoryChange={setSearchCategory}
-              viewMode={viewMode}
-              onViewModeChange={setViewMode}
-              sortBy={sortBy}
-              onSortByChange={setSortBy}
-              sortOrder={sortOrder}
-              onSortOrderToggle={() =>
-                setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"))
-              }
-              onRefresh={() => {
-                loadDriveData();
-                loadStats();
-              }}
-              refreshing={loadingDrive}
-              onLogout={handleLogout}
-              canGoBack={canGoBack}
-              onGoBack={() => handleNavigateFolder(parentFolderCrumb?.id ?? null)}
-              mobileTitle={mobileTitle}
-            />
 
             <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-4 lg:px-6 pt-3.5 pb-[calc(84px+env(safe-area-inset-bottom))] lg:pb-12 min-w-0">
               <Breadcrumbs
@@ -613,31 +540,28 @@ export default function App() {
             onDelete={handleDeleteItem}
           />
 
-          <StorageModal
-            open={storageModalOpen}
-            user={currentUser}
-            stats={stats}
-            onClose={() => setStorageModalOpen(false)}
-            onLogout={handleLogout}
-            onRefresh={() => {
-              loadDriveData();
-              loadStats();
-            }}
-          />
+        <StorageModal
+          open={storageModalOpen}
+          stats={stats}
+          onClose={() => setStorageModalOpen(false)}
+          onRefresh={() => {
+            loadDriveData();
+            loadStats();
+          }}
+        />
 
-          {toast && (
-            <div
-              className={`fixed bottom-[calc(68px+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg text-xs font-medium bg-surfaceModal border shadow-xl max-w-[90vw] truncate ${
-                toast.tone === "error"
-                  ? "border-[#E5534B]/40 text-[#F28B82]"
-                  : "border-hairline text-ink"
-              }`}
-            >
-              {toast.message}
-            </div>
-          )}
-        </div>
-      )}
+        {toast && (
+          <div
+            className={`fixed bottom-[calc(68px+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg text-xs font-medium bg-surfaceModal border shadow-xl max-w-[90vw] truncate ${
+              toast.tone === "error"
+                ? "border-[#E5534B]/40 text-[#F28B82]"
+                : "border-hairline text-ink"
+            }`}
+          >
+            {toast.message}
+          </div>
+        )}
+      </div>
     </>
   );
 }

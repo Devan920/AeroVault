@@ -12,7 +12,6 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.auth import limiter
 from app.config import Settings, get_settings
 from app.database import create_engine_from_url, dispose_db, get_db, init_db
 from app.main import create_app
@@ -160,7 +159,6 @@ def mock_discord() -> MockDiscordServer:
 
 @pytest_asyncio.fixture
 async def test_app(tmp_path: Path, mock_discord: MockDiscordServer):
-    limiter.reset()
     db_file = tmp_path / "test_drive.db"
     webhook_list = [
         "https://discord.com/api/webhooks/wh1/tok1",
@@ -171,10 +169,7 @@ async def test_app(tmp_path: Path, mock_discord: MockDiscordServer):
     test_settings = Settings(
         ENVIRONMENT="development",
         DISCORD_WEBHOOKS=",".join(webhook_list),
-        JWT_SECRET="test-jwt-secret-key-with-at-least-32-bytes",
-        ALLOW_REGISTRATION=True,
         ALLOWED_ORIGINS="https://desktop-k9ggiuq.tailad05a7.ts.net,http://localhost:5173",
-        jwt_expire_hours=24,
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         chunk_size_bytes=1024,
         static_dir="",
@@ -214,19 +209,3 @@ async def client(test_app):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
         yield ac
-
-
-@pytest_asyncio.fixture
-async def auth_client(client: httpx.AsyncClient) -> httpx.AsyncClient:
-    resp = await client.post(
-        "/api/auth/register",
-        json={
-            "email": "owner@example.com",
-            "username": "Owner",
-            "password": "StrongPassword123!",
-        },
-    )
-    assert resp.status_code == 201
-    token = resp.json()["access_token"]
-    client.headers.update({"Authorization": f"Bearer {token}"})
-    return client

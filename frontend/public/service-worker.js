@@ -1,4 +1,4 @@
-const CACHE_NAME = "aerovault-shell-v4";
+const CACHE_NAME = "aerovault-shell-v5";
 const SHELL_URLS = [
   "/",
   "/manifest.json",
@@ -24,27 +24,44 @@ self.addEventListener("activate", (event) => {
         Promise.all(
           keys
             .filter((key) => key !== CACHE_NAME)
-            .map((oldKey) => caches.delete(oldKey))
+            .map((key) => caches.delete(key))
         )
       )
       .then(() => self.clients.claim())
   );
 });
 
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (request.method !== "GET") return;
+  if (request.method !== "GET") {
+    return;
+  }
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname === "/health") return;
+  if (url.origin !== self.location.origin) {
+    return;
+  }
 
+  // Always send API and streaming requests directly to the network.
+  if (url.pathname.startsWith("/api/") || url.pathname === "/health") {
+    return;
+  }
+
+  // Network-first (no HTTP cache) for HTML navigations so fresh builds load immediately.
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: "no-store" }))
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put("/", copy));
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put("/", copy)).catch(() => {});
+          }
           return response;
         })
         .catch(() => caches.match("/"))
@@ -52,12 +69,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network-first for JS/CSS and static assets so browsers and Capacitor APK never stick on stale UI.
   event.respondWith(
-    fetch(request)
+    fetch(new Request(request, { cache: "no-cache" }))
       .then((response) => {
-        if (response && response.status === 200) {
+        if (response && response.ok && response.type === "basic") {
           const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
         }
         return response;
       })

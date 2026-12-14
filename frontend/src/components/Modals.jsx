@@ -4,7 +4,6 @@ import {
   Folder,
   FolderPlus,
   HardDrive,
-  LogOut,
   Pencil,
   Trash2,
   X,
@@ -353,20 +352,13 @@ export function DeleteConfirmModal({ target, onClose, onDelete }) {
   );
 }
 
-export function StorageModal({ open, user, stats, onClose, onLogout, onRefresh }) {
+export function StorageModal({ open, stats, onClose, onRefresh }) {
   if (!open) return null;
   const totalBytes = stats?.total_bytes || 0;
 
   return (
     <ModalFrame title="Cloud Storage" icon={Cloud} onClose={onClose}>
       <div className="space-y-4">
-        {user && (
-          <div className="bg-canvas border border-hairline rounded-lg px-3.5 py-2.5 min-w-0">
-            <div className="text-xs font-medium text-ink truncate">{user.username}</div>
-            <div className="text-[11px] text-inkMuted truncate">{user.email}</div>
-          </div>
-        )}
-
         <div className="bg-canvas border border-hairline rounded-lg p-3.5">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs text-inkMuted">Used space</span>
@@ -390,29 +382,16 @@ export function StorageModal({ open, user, stats, onClose, onLogout, onRefresh }
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              onRefresh();
-              onClose();
-            }}
-            className="flex-1 min-h-[42px] px-3 text-xs font-medium rounded-lg bg-surface hover:bg-surfaceHover border border-hairline text-ink transition-colors duration-150"
-          >
-            Refresh drive
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onLogout();
-            }}
-            className="flex-1 min-h-[42px] px-3 text-xs font-medium rounded-lg bg-surface hover:bg-surfaceHover border border-hairline text-[#F28B82] flex items-center justify-center gap-1.5 transition-colors duration-150"
-          >
-            <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
-            <span>Sign out</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onRefresh();
+            onClose();
+          }}
+          className="w-full min-h-[42px] px-3 text-xs font-medium rounded-lg bg-surface hover:bg-surfaceHover border border-hairline text-ink transition-colors duration-150"
+        >
+          Refresh drive
+        </button>
 
         <div className="pt-2 border-t border-hairline flex items-center justify-between text-[11px] text-inkSubtle">
           <span>AeroVault • Built by Devanarayanan</span>
