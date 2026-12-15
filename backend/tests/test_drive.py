@@ -578,7 +578,7 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         sw_res = await ac.get("/service-worker.js")
         assert sw_res.status_code == 200
         assert "javascript" in sw_res.headers["content-type"].lower()
-        assert "aerovault-shell-v6" in sw_res.text
+        assert "aerovault-shell-v7" in sw_res.text
 
         index_res = await ac.get("/")
         assert index_res.status_code == 200

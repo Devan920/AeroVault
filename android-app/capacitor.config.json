@@ -1,9 +1,27 @@
 {
   "appId": "com.devu.discordcloud",
-  "appName": "MyCloud",
+  "appName": "AeroVault",
   "webDir": "www",
   "server": {
-    "url": "https://desktop-k9ggiuq.tailad05a7.ts.net",
+    "url": "https://aerovault-1.onrender.com",
     "cleartext": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 900,
+      "launchAutoHide": true,
+      "launchFadeOutDuration": 220,
+      "backgroundColor": "#0B0C0E",
+      "androidSplashResourceName": "splash",
+      "androidScaleType": "CENTER",
+      "showSpinner": false,
+      "splashFullScreen": true,
+      "splashImmersive": false
+    },
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "DARK",
+      "backgroundColor": "#0B0C0E"
+    }
   }
 }

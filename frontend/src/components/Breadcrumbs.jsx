@@ -1,5 +1,6 @@
 import React from "react";
 import { ChevronRight, FolderPlus, Upload } from "lucide-react";
+import { triggerHaptic } from "../utils/haptics";
 
 export default function Breadcrumbs({
   breadcrumbs,
@@ -33,8 +34,11 @@ export default function Breadcrumbs({
                 <button
                   type="button"
                   disabled={isLast && activeView === "browse"}
-                  onClick={() => onNavigateFolder(crumb.id)}
-                  className={`min-h-[36px] px-2 py-1 rounded-md text-sm transition-colors duration-150 truncate ${
+                  onClick={() => {
+                    triggerHaptic("light");
+                    onNavigateFolder(crumb.id);
+                  }}
+                  className={`av-pressable min-h-[36px] px-2 py-1 rounded-md text-sm truncate ${
                     isLast
                       ? "min-w-0 max-w-[140px] sm:max-w-[280px] text-ink font-semibold"
                       : "shrink-0 max-w-[110px] sm:max-w-[200px] text-inkMuted hover:text-ink hover:bg-surfaceHover"
@@ -52,18 +56,24 @@ export default function Breadcrumbs({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={onNewFolder}
+            onClick={() => {
+              triggerHaptic("light");
+              onNewFolder();
+            }}
             aria-label="New folder"
-            className="min-w-[40px] h-10 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg bg-surface border border-hairline text-ink hover:bg-surfaceHover transition-colors duration-150"
+            className="av-pressable min-w-[40px] h-10 px-2.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg bg-surface border border-hairline text-ink hover:bg-surfaceHover"
           >
             <FolderPlus className="w-4 h-4 text-inkMuted shrink-0" strokeWidth={1.5} />
             <span className="hidden sm:inline">New folder</span>
           </button>
           <button
             type="button"
-            onClick={onTriggerUpload}
+            onClick={() => {
+              triggerHaptic("medium");
+              onTriggerUpload();
+            }}
             aria-label="Upload files"
-            className="min-w-[40px] h-10 px-3 flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white transition-colors duration-150"
+            className="av-pressable min-w-[40px] h-10 px-3 flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white"
           >
             <Upload className="w-4 h-4 shrink-0" strokeWidth={1.5} />
             <span>Upload</span>

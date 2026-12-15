@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Upload } from "lucide-react";
+import { Loader2, RefreshCw, Upload, WifiOff } from "lucide-react";
 import { api, formatErrorMessage, uploadFile } from "./api/client";
+import { triggerHaptic, triggerHapticNotification } from "./utils/haptics";
 import BottomNav from "./components/BottomNav";
 import Breadcrumbs from "./components/Breadcrumbs";
 import FileBrowser from "./components/FileBrowser";
@@ -54,6 +55,9 @@ export default function App() {
   const [uploads, setUploads] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
   const [toast, setToast] = useState(null);
+  const [connectionIssue, setConnectionIssue] = useState(() =>
+    typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : null
+  );
 
   const dragCounterRef = useRef(0);
   const fileInputRef = useRef(null);
@@ -84,8 +88,17 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // Suppress accidental browser/WebView long-press context menu on non-input UI chrome.
+  // Sync Capacitor native status bar / splash screen & prevent WebView context menu on UI chrome.
   useEffect(() => {
+    const plugins = typeof window !== "undefined" ? window.Capacitor?.Plugins : null;
+    try {
+      plugins?.StatusBar?.setBackgroundColor?.({ color: "#0B0C0E" })?.catch?.(() => {});
+      plugins?.StatusBar?.setStyle?.({ style: "DARK" })?.catch?.(() => {});
+      plugins?.SplashScreen?.hide?.({ fadeOutDuration: 220 })?.catch?.(() => {});
+    } catch {
+      // ignore outside native wrapper
+    }
+
     const handleContextMenu = (e) => {
       const target = e.target;
       if (
@@ -112,7 +125,18 @@ export default function App() {
   const isSearching = Boolean(searchQuery.trim()) || searchCategory !== "all";
 
   const loadDriveData = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setConnectionIssue("offline");
+      return;
+    }
+
     setLoadingDrive(true);
+    const slowTimer = setTimeout(() => {
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        setConnectionIssue((prev) => (prev === "offline" ? prev : "waking"));
+      }
+    }, 1600);
+
     try {
       if (isSearching) {
         const res = await api.searchDrive(searchQuery.trim(), searchCategory);
@@ -129,9 +153,17 @@ export default function App() {
         setFolders(res.folders);
         setFiles(res.files);
       }
+      setConnectionIssue(null);
     } catch (err) {
-      showToast(formatErrorMessage(err, "Failed to load drive"), "error");
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setConnectionIssue("offline");
+      } else if (!err?.status || err.status >= 502) {
+        setConnectionIssue("reconnecting");
+      } else {
+        showToast(formatErrorMessage(err, "Failed to load drive"), "error");
+      }
     } finally {
+      clearTimeout(slowTimer);
       setLoadingDrive(false);
     }
   }, [
@@ -144,6 +176,23 @@ export default function App() {
     sortOrder,
     showToast,
   ]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setConnectionIssue(null);
+      loadDriveData();
+      loadStats();
+    };
+    const handleOffline = () => {
+      setConnectionIssue("offline");
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [loadDriveData, loadStats]);
 
   useEffect(() => {
     const delay = isSearching ? 220 : 0;
@@ -177,6 +226,7 @@ export default function App() {
   const handleCreateFolder = async (name) => {
     const targetParent = activeView === "browse" ? currentFolderId : null;
     await api.createFolder(name, targetParent);
+    triggerHapticNotification("success");
     showToast(`Created "${name}"`);
     await Promise.all([loadDriveData(), loadStats()]);
   };
@@ -207,6 +257,7 @@ export default function App() {
     } else {
       await api.deleteFile(id);
     }
+    triggerHapticNotification("success");
     showToast(`${kind === "folder" ? "Folder" : "File"} deleted`);
     await Promise.all([loadDriveData(), loadStats()]);
   };
@@ -247,6 +298,7 @@ export default function App() {
         },
       })
         .then(() => {
+          triggerHapticNotification("success");
           setUploads((prev) =>
             prev.map((u) =>
               u.id === job.entryId
@@ -269,6 +321,7 @@ export default function App() {
             ? null
             : formatErrorMessage(err, "Upload failed");
           if (!isAbort) {
+            triggerHapticNotification("error");
             console.error(
               `[AeroVault Upload Queue Error] file=${job.file?.name || "untitled"} status=${err?.status ?? "unknown"} message=${readableError}`
             );
@@ -301,6 +354,7 @@ export default function App() {
       const picked = Array.from(fileList || []);
       if (picked.length === 0) return;
 
+      triggerHaptic("medium");
       const targetFolderId = activeView === "browse" ? currentFolderId : null;
 
       picked.forEach((file) => {
@@ -460,6 +514,37 @@ export default function App() {
           />
 
             <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-4 lg:px-6 pt-3.5 pb-[calc(84px+env(safe-area-inset-bottom))] lg:pb-12 min-w-0">
+              {connectionIssue && (
+                <div className="av-view-enter mb-3 px-3.5 py-2.5 rounded-lg bg-surface border border-hairline flex items-center justify-between gap-2.5 text-xs">
+                  <div className="flex items-center gap-2 min-w-0 text-inkMuted">
+                    {connectionIssue === "waking" ? (
+                      <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" strokeWidth={1.75} />
+                    ) : (
+                      <WifiOff className="w-3.5 h-3.5 text-[#F28B82] shrink-0" strokeWidth={1.5} />
+                    )}
+                    <span className="truncate">
+                      {connectionIssue === "offline"
+                        ? "You are offline — waiting for connection"
+                        : connectionIssue === "waking"
+                          ? "Waking up cloud server — this may take a moment..."
+                          : "Connection interrupted — unable to reach server"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic("light");
+                      loadDriveData();
+                      loadStats();
+                    }}
+                    className="av-pressable inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md bg-surfaceHover hover:bg-hairline text-ink font-medium shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              )}
+
               <Breadcrumbs
                 breadcrumbs={breadcrumbs}
                 activeView={activeView}
@@ -470,21 +555,23 @@ export default function App() {
                 onTriggerUpload={() => fileInputRef.current?.click()}
               />
 
-              <FileBrowser
-                folders={folders}
-                files={files}
-                viewMode={viewMode}
-                loading={loadingDrive}
-                isSearching={isSearching}
-                currentFolderName={currentFolderName}
-                onOpenFolder={handleNavigateFolder}
-                onPreviewFile={setPreviewFile}
-                onDownloadFile={handleDownloadFile}
-                onRename={(kind, item) => setRenameTarget({ kind, item })}
-                onMove={(kind, item) => setMoveTarget({ kind, item })}
-                onDelete={(kind, item) => setDeleteTarget({ kind, item })}
-                onTriggerUpload={() => fileInputRef.current?.click()}
-              />
+              <div key={`${activeView}-${currentFolderId || "root"}`} className="av-view-enter">
+                <FileBrowser
+                  folders={folders}
+                  files={files}
+                  viewMode={viewMode}
+                  loading={loadingDrive}
+                  isSearching={isSearching}
+                  currentFolderName={currentFolderName}
+                  onOpenFolder={handleNavigateFolder}
+                  onPreviewFile={setPreviewFile}
+                  onDownloadFile={handleDownloadFile}
+                  onRename={(kind, item) => setRenameTarget({ kind, item })}
+                  onMove={(kind, item) => setMoveTarget({ kind, item })}
+                  onDelete={(kind, item) => setDeleteTarget({ kind, item })}
+                  onTriggerUpload={() => fileInputRef.current?.click()}
+                />
+              </div>
             </main>
           </div>
 

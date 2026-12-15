@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import AeroVaultLogo from "./AeroVaultLogo";
+import { triggerHaptic } from "../utils/haptics";
 
 export default function TopBar({
   searchQuery,
@@ -123,9 +124,12 @@ export default function TopBar({
             </select>
             <button
               type="button"
-              onClick={onSortOrderToggle}
+              onClick={() => {
+                triggerHaptic("light");
+                onSortOrderToggle();
+              }}
               title={sortOrder === "asc" ? "Ascending" : "Descending"}
-              className="w-8 h-8 flex items-center justify-center rounded-md text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors duration-150"
+              className="av-pressable w-8 h-8 flex items-center justify-center rounded-md text-inkMuted hover:text-ink hover:bg-surfaceHover"
             >
               {sortOrder === "asc" ? (
                 <ArrowUpAZ className="w-4 h-4" strokeWidth={1.5} />
@@ -138,9 +142,12 @@ export default function TopBar({
           <div className="flex items-center bg-surface border border-hairline rounded-lg h-10 p-1">
             <button
               type="button"
-              onClick={() => onViewModeChange("grid")}
+              onClick={() => {
+                triggerHaptic("light");
+                onViewModeChange("grid");
+              }}
               title="Grid view"
-              className={`w-8 h-8 flex items-center justify-center rounded-md transition-colors duration-150 ${
+              className={`av-pressable w-8 h-8 flex items-center justify-center rounded-md ${
                 viewMode === "grid"
                   ? "bg-surfaceHover text-accent"
                   : "text-inkMuted hover:text-ink"
@@ -150,9 +157,12 @@ export default function TopBar({
             </button>
             <button
               type="button"
-              onClick={() => onViewModeChange("list")}
+              onClick={() => {
+                triggerHaptic("light");
+                onViewModeChange("list");
+              }}
               title="List view"
-              className={`w-8 h-8 flex items-center justify-center rounded-md transition-colors duration-150 ${
+              className={`av-pressable w-8 h-8 flex items-center justify-center rounded-md ${
                 viewMode === "list"
                   ? "bg-surfaceHover text-accent"
                   : "text-inkMuted hover:text-ink"
@@ -164,10 +174,13 @@ export default function TopBar({
 
           <button
             type="button"
-            onClick={onRefresh}
+            onClick={() => {
+              triggerHaptic("light");
+              onRefresh();
+            }}
             title="Refresh"
             aria-label="Refresh"
-            className="w-10 h-10 flex items-center justify-center rounded-lg bg-surface border border-hairline text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors duration-150"
+            className="av-pressable w-10 h-10 flex items-center justify-center rounded-lg bg-surface border border-hairline text-inkMuted hover:text-ink hover:bg-surfaceHover"
           >
             <RefreshCw
               className={`w-4 h-4 ${refreshing ? "animate-spin text-accent" : ""}`}
@@ -184,9 +197,12 @@ export default function TopBar({
             {canGoBack ? (
               <button
                 type="button"
-                onClick={onGoBack}
+                onClick={() => {
+                  triggerHaptic("light");
+                  onGoBack();
+                }}
                 aria-label="Go back"
-                className="w-10 h-10 flex items-center justify-center rounded-lg text-ink hover:bg-surfaceHover transition-colors duration-150 shrink-0"
+                className="av-pressable w-10 h-10 flex items-center justify-center rounded-lg text-ink hover:bg-surfaceHover shrink-0"
               >
                 <ArrowLeft className="w-5 h-5" strokeWidth={1.5} />
               </button>
@@ -204,6 +220,7 @@ export default function TopBar({
             <button
               type="button"
               onClick={() => {
+                triggerHaptic("light");
                 setMobileSearchOpen((prev) => {
                   const next = !prev;
                   if (next) {
@@ -216,7 +233,7 @@ export default function TopBar({
                 });
               }}
               aria-label="Search"
-              className={`w-10 h-10 flex items-center justify-center rounded-lg transition-colors duration-150 ${
+              className={`av-pressable w-10 h-10 flex items-center justify-center rounded-lg ${
                 mobileSearchOpen
                   ? "bg-surfaceHover text-accent"
                   : "text-inkMuted hover:text-ink hover:bg-surfaceHover"
@@ -227,18 +244,24 @@ export default function TopBar({
 
             <button
               type="button"
-              onClick={cycleMobileSort}
+              onClick={() => {
+                triggerHaptic("light");
+                cycleMobileSort();
+              }}
               aria-label="Change sort"
-              className="w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors duration-150"
+              className="av-pressable w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover"
             >
               <ArrowUpDown className="w-[18px] h-[18px]" strokeWidth={1.5} />
             </button>
 
             <button
               type="button"
-              onClick={() => onViewModeChange(viewMode === "list" ? "grid" : "list")}
+              onClick={() => {
+                triggerHaptic("light");
+                onViewModeChange(viewMode === "list" ? "grid" : "list");
+              }}
               aria-label={viewMode === "list" ? "Switch to grid view" : "Switch to list view"}
-              className="w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors duration-150"
+              className="av-pressable w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover"
             >
               {viewMode === "list" ? (
                 <LayoutGrid className="w-[18px] h-[18px]" strokeWidth={1.5} />
@@ -250,7 +273,7 @@ export default function TopBar({
         </div>
 
         {mobileSearchOpen && (
-          <div className="px-3 pb-2.5 flex items-center gap-2 w-full">
+          <div className="av-view-enter px-3 pb-2.5 flex items-center gap-2 w-full">
             <div className="relative flex-1 min-w-0">
               <Search
                 className="w-4 h-4 text-inkSubtle absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"

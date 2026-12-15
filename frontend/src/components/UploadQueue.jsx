@@ -24,7 +24,7 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
       : "Synced";
 
   return (
-    <div className="fixed bottom-[calc(64px+env(safe-area-inset-bottom))] lg:bottom-4 left-3 right-3 sm:left-auto sm:right-4 sm:w-[352px] z-40 bg-surfaceModal border border-hairline rounded-xl overflow-hidden shadow-2xl">
+    <div className="av-sheet-enter fixed bottom-[calc(64px+env(safe-area-inset-bottom))] lg:bottom-4 left-3 right-3 sm:left-auto sm:right-4 sm:w-[352px] z-40 bg-surfaceModal border border-hairline rounded-xl overflow-hidden shadow-2xl">
       <div className="px-3.5 h-11 border-b border-hairline flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-medium text-ink min-w-0">
           {activeCount > 0 ? (
@@ -40,7 +40,7 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
             <button
               type="button"
               onClick={onClearFinished}
-              className="text-xs text-inkMuted hover:text-ink px-2 h-8 rounded-md hover:bg-surfaceHover transition-colors duration-150"
+              className="av-pressable text-xs text-inkMuted hover:text-ink px-2 h-8 rounded-md hover:bg-surfaceHover"
             >
               Clear
             </button>
@@ -49,7 +49,7 @@ export default function UploadQueue({ items, onCancel, onDismiss, onClearFinishe
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? "Expand upload drawer" : "Collapse upload drawer"}
-            className="w-8 h-8 flex items-center justify-center text-inkMuted hover:text-ink rounded-md hover:bg-surfaceHover transition-colors duration-150"
+            className="av-pressable w-8 h-8 flex items-center justify-center text-inkMuted hover:text-ink rounded-md hover:bg-surfaceHover"
           >
             {collapsed ? (
               <ChevronUp className="w-4 h-4" strokeWidth={1.5} />

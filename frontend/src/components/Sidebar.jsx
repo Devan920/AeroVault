@@ -8,6 +8,7 @@ import {
   Upload,
 } from "lucide-react";
 import { formatBytes } from "../utils/format";
+import { triggerHaptic } from "../utils/haptics";
 import AeroVaultLogo from "./AeroVaultLogo";
 
 export default function Sidebar({
@@ -44,8 +45,11 @@ export default function Sidebar({
       <div>
         <button
           type="button"
-          onClick={() => onSelectView("browse")}
-          className="w-full flex items-center gap-2.5 px-2 py-2 mb-5 text-left rounded-lg hover:bg-surfaceHover transition-colors duration-150"
+          onClick={() => {
+            triggerHaptic("light");
+            onSelectView("browse");
+          }}
+          className="av-pressable w-full flex items-center gap-2.5 px-2 py-2 mb-5 text-left rounded-lg hover:bg-surfaceHover"
         >
           <div className="w-8 h-8 rounded-lg bg-surface border border-hairline flex items-center justify-center shrink-0">
             <AeroVaultLogo className="w-4 h-4 text-ink" />
@@ -59,22 +63,26 @@ export default function Sidebar({
         <div className="relative mb-5" ref={menuRef}>
           <button
             type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
-            className="w-full h-10 bg-accent hover:bg-accentHover text-white font-medium text-sm px-3.5 rounded-lg flex items-center justify-center gap-2 transition-colors duration-150"
+            onClick={() => {
+              triggerHaptic("light");
+              setMenuOpen((prev) => !prev);
+            }}
+            className="av-pressable w-full h-10 bg-accent hover:bg-accentHover text-white font-medium text-sm px-3.5 rounded-lg flex items-center justify-center gap-2"
           >
             <Plus className="w-4 h-4" strokeWidth={1.75} />
             <span>New</span>
           </button>
 
           {menuOpen && (
-            <div className="absolute left-0 right-0 mt-1.5 bg-surfaceModal border border-hairline rounded-lg p-1 shadow-xl z-30">
+            <div className="av-modal-enter absolute left-0 right-0 mt-1.5 bg-surfaceModal border border-hairline rounded-lg p-1 shadow-xl z-30">
               <button
                 type="button"
                 onClick={() => {
+                  triggerHaptic("medium");
                   setMenuOpen(false);
                   onTriggerUpload();
                 }}
-                className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 text-sm text-ink hover:bg-surfaceHover rounded-md transition-colors duration-150 text-left"
+                className="av-pressable w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 text-sm text-ink hover:bg-surfaceHover rounded-md text-left"
               >
                 <Upload className="w-4 h-4 text-inkMuted" strokeWidth={1.5} />
                 <span>Upload files</span>
@@ -82,10 +90,11 @@ export default function Sidebar({
               <button
                 type="button"
                 onClick={() => {
+                  triggerHaptic("light");
                   setMenuOpen(false);
                   onNewFolder();
                 }}
-                className="w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 text-sm text-ink hover:bg-surfaceHover rounded-md transition-colors duration-150 text-left"
+                className="av-pressable w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 text-sm text-ink hover:bg-surfaceHover rounded-md text-left"
               >
                 <FolderPlus className="w-4 h-4 text-inkMuted" strokeWidth={1.5} />
                 <span>New folder</span>
@@ -101,8 +110,11 @@ export default function Sidebar({
               <button
                 key={id}
                 type="button"
-                onClick={() => onSelectView(id)}
-                className={`w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors duration-150 ${
+                onClick={() => {
+                  triggerHaptic("light");
+                  onSelectView(id);
+                }}
+                className={`av-pressable w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium ${
                   active
                     ? "bg-accent/15 text-ink border border-accent/30"
                     : "text-inkMuted hover:bg-surfaceHover hover:text-ink border border-transparent"
@@ -122,8 +134,11 @@ export default function Sidebar({
       <div className="space-y-2.5 mt-4">
         <button
           type="button"
-          onClick={onOpenAbout}
-          className="w-full text-left bg-surface hover:bg-surfaceHover border border-hairline rounded-lg p-3.5 transition-colors duration-150"
+          onClick={() => {
+            triggerHaptic("light");
+            onOpenAbout();
+          }}
+          className="av-pressable w-full text-left bg-surface hover:bg-surfaceHover border border-hairline rounded-lg p-3.5"
         >
           <div className="flex items-center justify-between gap-2 mb-2">
             <span className="text-xs font-medium text-ink">Cloud Storage</span>

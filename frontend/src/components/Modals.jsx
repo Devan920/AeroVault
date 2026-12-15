@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api, formatErrorMessage } from "../api/client";
 import { formatBytes } from "../utils/format";
+import { triggerHaptic } from "../utils/haptics";
 
 function ModalFrame({ title, icon: Icon, onClose, children }) {
   useEffect(() => {
@@ -23,11 +24,11 @@ function ModalFrame({ title, icon: Icon, onClose, children }) {
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+      className="av-backdrop-enter fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-surfaceModal border border-hairline rounded-xl p-5 shadow-2xl"
+        className="av-modal-enter w-full max-w-md bg-surfaceModal border border-hairline rounded-xl p-5 shadow-2xl"
       >
         <div className="flex items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -105,7 +106,8 @@ export function NewFolderModal({ open, onClose, onCreate }) {
           <button
             type="submit"
             disabled={!name.trim() || submitting}
-            className="min-h-[40px] px-4 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white transition-colors disabled:opacity-50"
+            onClick={() => triggerHaptic("medium")}
+            className="av-pressable min-h-[40px] px-4 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white disabled:opacity-50"
           >
             {submitting ? "Creating..." : "Create"}
           </button>
@@ -350,9 +352,12 @@ export function DeleteConfirmModal({ target, onClose, onDelete }) {
         </button>
         <button
           type="button"
-          onClick={handleConfirm}
+          onClick={() => {
+            triggerHaptic("heavy");
+            handleConfirm();
+          }}
           disabled={submitting}
-          className="min-h-[40px] px-4 text-xs font-medium rounded-lg bg-[#E5534B] hover:bg-[#D14840] text-white transition-colors disabled:opacity-50"
+          className="av-pressable min-h-[40px] px-4 text-xs font-medium rounded-lg bg-[#E5534B] hover:bg-[#D14840] text-white disabled:opacity-50"
         >
           {submitting ? "Deleting..." : "Delete"}
         </button>
@@ -394,10 +399,11 @@ export function StorageModal({ open, stats, onClose, onRefresh }) {
         <button
           type="button"
           onClick={() => {
+            triggerHaptic("light");
             onRefresh();
             onClose();
           }}
-          className="w-full min-h-[42px] px-3 text-xs font-medium rounded-lg bg-surface hover:bg-surfaceHover border border-hairline text-ink transition-colors duration-150"
+          className="av-pressable w-full min-h-[42px] px-3 text-xs font-medium rounded-lg bg-surface hover:bg-surfaceHover border border-hairline text-ink"
         >
           Refresh drive
         </button>

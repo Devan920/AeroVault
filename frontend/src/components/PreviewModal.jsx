@@ -12,6 +12,7 @@ import {
 import { api, formatErrorMessage } from "../api/client";
 import FileIcon from "./FileIcon";
 import { formatBytes, getReadableType } from "../utils/format";
+import { triggerHaptic } from "../utils/haptics";
 
 export default function PreviewModal({ file, files, onSelectFile, onClose, onDownload }) {
   const [zoomed, setZoomed] = useState(false);
@@ -109,7 +110,7 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-canvas flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+      className="av-backdrop-enter fixed inset-0 z-50 bg-canvas flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       onClick={onClose}
     >
       {/* Top Bar */}
@@ -144,18 +145,24 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           )}
           <button
             type="button"
-            onClick={() => onDownload(file)}
+            onClick={() => {
+              triggerHaptic("medium");
+              onDownload(file);
+            }}
             aria-label="Download file"
-            className="w-10 h-10 sm:w-auto sm:px-3.5 flex items-center justify-center gap-1.5 rounded-lg bg-accent hover:bg-accentHover text-white text-xs font-medium transition-colors"
+            className="av-pressable w-10 h-10 sm:w-auto sm:px-3.5 flex items-center justify-center gap-1.5 rounded-lg bg-accent hover:bg-accentHover text-white text-xs font-medium"
           >
             <Download className="w-4 h-4 shrink-0" strokeWidth={1.5} />
             <span className="hidden sm:inline">Download</span>
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              triggerHaptic("light");
+              onClose();
+            }}
             aria-label="Close preview"
-            className="w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover transition-colors"
+            className="av-pressable w-10 h-10 flex items-center justify-center rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover"
           >
             <X className="w-5 h-5" strokeWidth={1.5} />
           </button>
@@ -193,8 +200,9 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
         )}
 
         <div
+          key={file.id}
           onClick={(e) => e.stopPropagation()}
-          className="w-full h-full flex items-center justify-center min-w-0 min-h-0"
+          className="av-modal-enter w-full h-full flex items-center justify-center min-w-0 min-h-0"
         >
           {file.preview_kind === "image" && (
             <div className="overflow-auto max-w-full max-h-full flex items-center justify-center">
@@ -246,7 +254,7 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
 
           {file.preview_kind === "pdf" && (
             pdfLoading ? (
-              <div className="text-xs text-inkMuted">Loading document...</div>
+              <div className="w-full max-w-3xl h-[65dvh] rounded-lg border border-hairline av-skeleton" />
             ) : pdfError ? (
               <div className="text-xs text-[#F28B82]">{pdfError}</div>
             ) : pdfBlobUrl ? (
@@ -322,8 +330,13 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           <button
             type="button"
             disabled={!hasPrev}
-            onClick={() => hasPrev && onSelectFile(files[currentIndex - 1])}
-            className="min-w-[40px] h-10 px-2 flex items-center gap-1 text-xs font-medium text-ink disabled:opacity-35"
+            onClick={() => {
+              if (hasPrev) {
+                triggerHaptic("light");
+                onSelectFile(files[currentIndex - 1]);
+              }
+            }}
+            className="av-pressable min-w-[40px] h-10 px-2 flex items-center gap-1 text-xs font-medium text-ink disabled:opacity-35"
           >
             <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
             <span>Prev</span>
@@ -334,8 +347,13 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           <button
             type="button"
             disabled={!hasNext}
-            onClick={() => hasNext && onSelectFile(files[currentIndex + 1])}
-            className="min-w-[40px] h-10 px-2 flex items-center gap-1 text-xs font-medium text-ink disabled:opacity-35"
+            onClick={() => {
+              if (hasNext) {
+                triggerHaptic("light");
+                onSelectFile(files[currentIndex + 1]);
+              }
+            }}
+            className="av-pressable min-w-[40px] h-10 px-2 flex items-center gap-1 text-xs font-medium text-ink disabled:opacity-35"
           >
             <span>Next</span>
             <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
