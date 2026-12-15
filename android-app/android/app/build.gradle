@@ -18,12 +18,12 @@ android {
     }
     signingConfigs {
         release {
-            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            def ksPath = System.getenv("KEYSTORE_PATH")
             if (ksPath && file(ksPath).exists()) {
                 storeFile file(ksPath)
-                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
             }
         }
     }
@@ -33,7 +33,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            def ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            def ksPath = System.getenv("KEYSTORE_PATH")
             if (ksPath && file(ksPath).exists()) {
                 signingConfig signingConfigs.release
             }

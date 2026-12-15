@@ -13,7 +13,7 @@ on:
 
 jobs:
   build-android-release-apk:
-    name: Build Release APK
+    name: Build Signed Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -61,38 +61,42 @@ jobs:
         working-directory: android-app
         run: npx cap sync android
 
-      - name: Decode signing keystore (if configured)
-        id: keystore
+      - name: Decode signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            printf "%s" "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.keystore"
-            echo "path=${{ runner.temp }}/release.keystore" >> "$GITHUB_OUTPUT"
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::error::Missing required signing secret(s). Set ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Repository Secrets."
+            exit 1
           fi
+          printf "%s" "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android-app/android/app/release-keystore.jks
+          test -s android-app/android/app/release-keystore.jks
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Production Release APK
+      - name: Build Signed Release APK
         working-directory: android-app/android
         env:
-          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/android-app/android/app/release-keystore.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Clean up decoded keystore
-        if: always() && steps.keystore.outputs.path != ''
-        run: rm -f "${{ steps.keystore.outputs.path }}"
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f android-app/android/app/release-keystore.jks
 
-      - name: Upload Release APK artifact
+      - name: Upload Signed Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: aerovault-android-release-apk
-          path: android-app/android/app/build/outputs/apk/release/*.apk
+          path: android-app/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30

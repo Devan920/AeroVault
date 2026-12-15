@@ -3,6 +3,8 @@
 .env.*
 .env.txt
 !.env.example
+*.jks
+*.keystore
 
 # Local SQLite database & runtime data
 data/
