@@ -62,6 +62,18 @@ def _normalize_webhook_endpoint(raw_url: str) -> tuple[str, tuple[tuple[str, str
     return base_url, query_params
 
 
+def _sanitize_response_snippet(response: httpx.Response, limit: int = 300) -> str:
+    try:
+        raw = response.text or ""
+    except Exception:
+        raw = ""
+    cleaned = " ".join(raw.split())
+    cleaned = WEBHOOK_PATH_RE.sub("/webhooks/[redacted]", cleaned)
+    if len(cleaned) > limit:
+        return cleaned[:limit] + "..."
+    return cleaned
+
+
 def extract_webhook_id(webhook_url: str) -> str:
     match = WEBHOOK_PATH_RE.search(webhook_url)
     if match:
@@ -100,6 +112,7 @@ class WebhookPool:
         transport: Optional[httpx.AsyncBaseTransport] = None,
         client: Optional[httpx.AsyncClient] = None,
         max_concurrent_uploads: int = 8,
+        single_webhook_delay: float = 0.35,
     ) -> None:
         self._nodes: list[WebhookNode] = []
         self._by_id: dict[str, WebhookNode] = {}
@@ -122,6 +135,8 @@ class WebhookPool:
         self._cursor = 0
         self._lock = asyncio.Lock()
         self._upload_semaphore = asyncio.Semaphore(effective_concurrency)
+        self._single_webhook_delay = max(0.0, single_webhook_delay)
+        self._last_single_upload_ts = 0.0
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(
@@ -236,7 +251,7 @@ class WebhookPool:
         self,
         data: bytes,
         chunk_filename: str,
-        max_retries: int = 4,
+        max_retries: int = 5,
     ) -> UploadedChunkResult:
         if not self._nodes:
             raise WebhookConfigurationError(
@@ -246,10 +261,17 @@ class WebhookPool:
         attempts = max(1, max_retries + 1)
         digest = hashlib.sha256(data).hexdigest()
         last_error: Optional[Exception] = None
+        last_status: str | int = "unknown"
+        last_snippet = ""
 
         async with self._upload_semaphore:
             for attempt in range(attempts):
                 node = await self._acquire_node()
+                if len(self._nodes) == 1 and self._single_webhook_delay > 0 and self._last_single_upload_ts > 0:
+                    elapsed = time.monotonic() - self._last_single_upload_ts
+                    if elapsed < self._single_webhook_delay:
+                        await asyncio.sleep(self._single_webhook_delay - elapsed)
+
                 upload_url = node.upload_url()
                 try:
                     response = await self._client.post(
@@ -258,12 +280,18 @@ class WebhookPool:
                     )
                 except httpx.RequestError as exc:
                     last_error = exc
+                    last_status = type(exc).__name__
+                    last_snippet = str(exc)[:300]
+                    if len(self._nodes) == 1:
+                        self._last_single_upload_ts = time.monotonic()
                     logger.warning(
-                        "Chunk upload error (%s) on node %d attempt %d/%d",
-                        type(exc).__name__,
+                        "discord_chunk_retry node=%d chunk=%s attempt=%d/%d status=%s detail=%r",
                         node.index,
+                        chunk_filename,
                         attempt + 1,
                         attempts,
+                        last_status,
+                        last_snippet,
                     )
                     if attempt < attempts - 1:
                         await asyncio.sleep(
@@ -271,29 +299,40 @@ class WebhookPool:
                         )
                     continue
 
+                if len(self._nodes) == 1:
+                    self._last_single_upload_ts = time.monotonic()
+
                 if response.status_code == 429:
                     retry_after = min(self._extract_retry_after(response), 10.0)
                     await self._mark_cooldown(node, retry_after)
+                    last_status = 429
+                    last_snippet = _sanitize_response_snippet(response)
                     last_error = UpstreamStorageError("Rate limited while storing file chunk")
                     logger.warning(
-                        "Chunk upload rate-limited (429) on node %d attempt %d/%d; retry_after=%.2fs",
+                        "discord_chunk_retry node=%d chunk=%s attempt=%d/%d status=429 retry_after=%.2fs response=%r",
                         node.index,
+                        chunk_filename,
                         attempt + 1,
                         attempts,
                         retry_after,
+                        last_snippet,
                     )
                     continue
 
                 if response.status_code >= 500:
+                    last_status = response.status_code
+                    last_snippet = _sanitize_response_snippet(response)
                     last_error = UpstreamStorageError(
                         f"Upstream returned {response.status_code} during chunk upload"
                     )
                     logger.warning(
-                        "Upstream returned %d on node %d attempt %d/%d",
-                        response.status_code,
+                        "discord_chunk_retry node=%d chunk=%s attempt=%d/%d status=%d response=%r",
                         node.index,
+                        chunk_filename,
                         attempt + 1,
                         attempts,
+                        response.status_code,
+                        last_snippet,
                     )
                     if attempt < attempts - 1:
                         await asyncio.sleep(
@@ -302,19 +341,42 @@ class WebhookPool:
                     continue
 
                 if response.status_code not in (200, 201):
+                    snippet = _sanitize_response_snippet(response)
                     logger.error(
-                        "Storage node %d rejected chunk upload (status=%d)",
+                        "discord_chunk_failed node=%d chunk=%s status=%d response=%r",
                         node.index,
+                        chunk_filename,
                         response.status_code,
+                        snippet,
                     )
                     raise UpstreamStorageError(
                         f"Storage node rejected chunk upload (status {response.status_code})"
                     )
 
                 self._apply_rate_limit_headers(node, response)
-                payload = response.json()
+                try:
+                    payload = response.json()
+                except ValueError as exc:
+                    snippet = _sanitize_response_snippet(response)
+                    logger.error(
+                        "discord_chunk_failed node=%d chunk=%s status=%d reason=invalid_json response=%r",
+                        node.index,
+                        chunk_filename,
+                        response.status_code,
+                        snippet,
+                    )
+                    raise UpstreamStorageError("Storage node returned malformed metadata") from exc
+
                 attachments = payload.get("attachments") or []
                 if not attachments:
+                    snippet = _sanitize_response_snippet(response)
+                    logger.error(
+                        "discord_chunk_failed node=%d chunk=%s status=%d reason=missing_attachment response=%r",
+                        node.index,
+                        chunk_filename,
+                        response.status_code,
+                        snippet,
+                    )
                     raise UpstreamStorageError(
                         "Storage node response did not include attachment metadata"
                     )
@@ -332,8 +394,15 @@ class WebhookPool:
                     size=len(data),
                 )
 
+        logger.error(
+            "discord_chunk_failed chunk=%s attempts=%d status=%s response=%r",
+            chunk_filename,
+            attempts,
+            last_status,
+            last_snippet,
+        )
         raise UpstreamStorageError(
-            f"Failed to store file chunk after {attempts} attempts: {last_error}"
+            f"Failed to store file chunk after {attempts} attempts (status {last_status}): {last_error}"
         )
 
     async def refresh_chunk_url(

@@ -23,6 +23,7 @@ class MockDiscordServer:
 
     def __init__(self) -> None:
         self.uploads: list[tuple[str, str, bytes]] = []
+        self.upload_metadata: list[dict[str, str]] = []
         self.messages: dict[tuple[str, str], dict] = {}
         self.deleted: list[tuple[str, str]] = []
         self.refreshed: list[tuple[str, str]] = []
@@ -75,6 +76,15 @@ class MockDiscordServer:
                     )
 
                 body = request.content
+                header_slice = body[:512].decode("utf-8", errors="ignore")
+                fn_match = __import__("re").search(r'filename="([^"]+)"', header_slice)
+                ct_match = __import__("re").search(r'Content-Type:\s*([^\r\n]+)', header_slice, __import__("re").I)
+                server.upload_metadata.append(
+                    {
+                        "filename": fn_match.group(1) if fn_match else "",
+                        "content_type": ct_match.group(1).strip() if ct_match else "",
+                    }
+                )
                 marker = b"\r\n\r\n"
                 first = body.find(marker)
                 last = body.rfind(b"\r\n--")

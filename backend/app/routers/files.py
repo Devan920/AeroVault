@@ -229,9 +229,7 @@ async def upload_file_chunk(
 
     pool = request.app.state.webhook_pool
     try:
-        uploaded = await pool.upload_chunk(
-            data, f"{file_id[:8]}_part_{chunk_index:05d}.bin"
-        )
+        uploaded = await pool.upload_chunk(data, f"chunk_{chunk_index}.bin")
     except WebhookConfigurationError as exc:
         logger.error("upload_failed upload_id=%s stage=chunk chunk_index=%d error=%s", file_id, chunk_index, type(exc).__name__)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
@@ -428,9 +426,7 @@ async def upload_single_file(
 
     async def _upload_slice(idx: int, slice_bytes: bytes):
         async with semaphore:
-            uploaded = await pool.upload_chunk(
-                slice_bytes, f"{record.id[:8]}_part_{idx:05d}.bin"
-            )
+            uploaded = await pool.upload_chunk(slice_bytes, f"chunk_{idx}.bin")
             logger.info(
                 "chunk_sent upload_id=%s chunk_index=%d size=%d node=%d",
                 record.id,
@@ -564,6 +560,8 @@ async def upload_single_file(
         await db.commit()
         schedule_remote_cleanup(pool, uploaded_targets)
         raise
+    finally:
+        await file.close()
 
 
 @router.get("/{file_id}", response_model=FileResponse)

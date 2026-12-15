@@ -246,66 +246,6 @@ async def test_auth_era_sqlite_with_owner_id_column_works_without_login(
 
 
 @pytest.mark.asyncio
-async def test_chunk_size_capped_and_retry_limit_raises_502(tmp_path: Path) -> None:
-    calls = {"count": 0}
-
-    async def always_500(_request: httpx.Request) -> httpx.Response:
-        calls["count"] += 1
-        return httpx.Response(502, json={"message": "Bad Gateway"})
-
-    cap_settings = Settings(
-        ENVIRONMENT="development",
-        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
-        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'cap.db').as_posix()}",
-        chunk_size_bytes=32 * 1024 * 1024,  # oversized -> must cap at 8 MiB
-        static_dir="",
-    )
-    engine = create_engine_from_url(cap_settings.async_database_url)
-    await init_db(engine)
-    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    app = create_app(custom_settings=cap_settings)
-    app.state.settings = cap_settings
-    app.state.session_factory = session_factory
-    pool = WebhookPool(
-        webhook_urls=cap_settings.webhook_urls,
-        transport=httpx.MockTransport(always_500),
-    )
-    app.state.webhook_pool = pool
-
-    async def override_db():
-        async with session_factory() as s:
-            yield s
-
-    app.dependency_overrides[get_settings] = lambda: cap_settings
-    app.dependency_overrides[get_db] = override_db
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-    ) as ac:
-        init_res = await ac.post(
-            "/api/files/uploads/init",
-            json={"filename": "fail.bin", "mime_type": "application/octet-stream", "total_size": 1024},
-        )
-        assert init_res.status_code == 201
-        assert init_res.json()["chunk_size"] == 8 * 1024 * 1024
-        assert init_res.json()["concurrency"] == 1
-        uid = init_res.json()["upload_id"]
-
-        # Patch asyncio.sleep inside webhook_pool only for fast retry verification, or let real <8s run?
-        chunk_res = await ac.put(
-            f"/api/files/uploads/{uid}/chunks/0",
-            content=b"x" * 1024,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        assert chunk_res.status_code == 502
-        assert calls["count"] == 5  # 1 initial + 4 retries max
-
-    await pool.close()
-    await dispose_db(engine)
-
-
-@pytest.mark.asyncio
 async def test_chunked_upload_round_robin_and_range_streaming(
     client: httpx.AsyncClient,
     test_app,
@@ -756,66 +696,6 @@ async def test_single_webhook_parallel_uploads_and_query_params(
 
 
 @pytest.mark.asyncio
-async def test_chunk_size_capped_and_retry_limit_raises_502(tmp_path: Path) -> None:
-    calls = {"count": 0}
-
-    async def always_500(_request: httpx.Request) -> httpx.Response:
-        calls["count"] += 1
-        return httpx.Response(502, json={"message": "Bad Gateway"})
-
-    cap_settings = Settings(
-        ENVIRONMENT="development",
-        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
-        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'cap.db').as_posix()}",
-        chunk_size_bytes=32 * 1024 * 1024,  # oversized -> must cap at 8 MiB
-        static_dir="",
-    )
-    engine = create_engine_from_url(cap_settings.async_database_url)
-    await init_db(engine)
-    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
-    app = create_app(custom_settings=cap_settings)
-    app.state.settings = cap_settings
-    app.state.session_factory = session_factory
-    pool = WebhookPool(
-        webhook_urls=cap_settings.webhook_urls,
-        transport=httpx.MockTransport(always_500),
-    )
-    app.state.webhook_pool = pool
-
-    async def override_db():
-        async with session_factory() as s:
-            yield s
-
-    app.dependency_overrides[get_settings] = lambda: cap_settings
-    app.dependency_overrides[get_db] = override_db
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-    ) as ac:
-        init_res = await ac.post(
-            "/api/files/uploads/init",
-            json={"filename": "fail.bin", "mime_type": "application/octet-stream", "total_size": 1024},
-        )
-        assert init_res.status_code == 201
-        assert init_res.json()["chunk_size"] == 8 * 1024 * 1024
-        assert init_res.json()["concurrency"] == 1
-        uid = init_res.json()["upload_id"]
-
-        # Patch asyncio.sleep inside webhook_pool only for fast retry verification, or let real <8s run?
-        chunk_res = await ac.put(
-            f"/api/files/uploads/{uid}/chunks/0",
-            content=b"x" * 1024,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        assert chunk_res.status_code == 502
-        assert calls["count"] == 5  # 1 initial + 4 retries max
-
-    await pool.close()
-    await dispose_db(engine)
-
-
-@pytest.mark.asyncio
 async def test_unconfigured_webhooks_returns_clean_503(tmp_path: Path) -> None:
     empty_settings = Settings(
         ENVIRONMENT="development",
@@ -908,7 +788,112 @@ async def test_chunk_size_capped_and_retry_limit_raises_502(tmp_path: Path) -> N
             headers={"Content-Type": "application/octet-stream"},
         )
         assert chunk_res.status_code == 502
-        assert calls["count"] == 5  # 1 initial + 4 retries max
+        assert calls["count"] == 6  # 1 initial + 5 retries max
 
+    await pool.close()
+    await dispose_db(engine)
+
+
+@pytest.mark.asyncio
+async def test_mkv_and_exe_upload_as_neutral_bin_and_log_discord_errors(
+    tmp_path: Path,
+    mock_discord,
+    caplog,
+) -> None:
+    single_settings = Settings(
+        ENVIRONMENT="development",
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'mkv_exe.db').as_posix()}",
+        chunk_size_bytes=1024,
+        static_dir="",
+    )
+    engine = create_engine_from_url(single_settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=single_settings)
+    app.state.settings = single_settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=single_settings.webhook_urls,
+        transport=mock_discord.build_transport(),
+        single_webhook_delay=0.05,
+    )
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: single_settings
+    app.dependency_overrides[get_db] = override_db
+
+    mkv_bytes = b"\x1a\x45\xdf\xa3" + (b"video-frame-" * 220)  # > 2 chunks
+    exe_bytes = b"MZ\x90\x00" + (b"pe-section-" * 180)  # > 1 chunk
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as ac:
+        init_mkv = await ac.post(
+            "/api/files/uploads/init",
+            json={
+                "filename": "movie.mkv",
+                "mime_type": "video/x-matroska",
+                "total_size": len(mkv_bytes),
+            },
+        )
+        assert init_mkv.status_code == 201
+        assert init_mkv.json()["concurrency"] == 1
+        mkv_id = init_mkv.json()["upload_id"]
+        csize = init_mkv.json()["chunk_size"]
+        for i in range(init_mkv.json()["total_chunks"]):
+            part = mkv_bytes[i * csize : (i + 1) * csize]
+            r = await ac.put(
+                f"/api/files/uploads/{mkv_id}/chunks/{i}",
+                content=part,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert r.status_code == 200
+        done_mkv = await ac.post(f"/api/files/uploads/{mkv_id}/complete")
+        assert done_mkv.status_code == 200
+        assert done_mkv.json()["name"] == "movie.mkv"
+        assert done_mkv.json()["mime_type"] == "video/x-matroska"
+
+        exe_res = await ac.post(
+            "/api/files/upload",
+            files={"file": ("installer.exe", exe_bytes, "application/x-msdownload")},
+        )
+        assert exe_res.status_code == 201
+        assert exe_res.json()["name"] == "installer.exe"
+        assert exe_res.json()["mime_type"] == "application/x-msdownload"
+
+    # Discord received neutral chunk_{idx}.bin filenames and application/octet-stream only
+    assert [m["filename"] for m in mock_discord.upload_metadata] == [
+        "chunk_0.bin",
+        "chunk_1.bin",
+        "chunk_2.bin",
+        "chunk_0.bin",
+        "chunk_1.bin",
+    ]
+    assert all(m["content_type"] == "application/octet-stream" for m in mock_discord.upload_metadata)
+
+    # Verify Discord HTTP 400 error status & snippet are logged at ERROR level
+    async def reject_400(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"message": "Request entity rejected", "code": 40005})
+
+    bad_pool = WebhookPool(
+        webhook_urls=single_settings.webhook_urls,
+        transport=httpx.MockTransport(reject_400),
+    )
+    with caplog.at_level("ERROR"):
+        with pytest.raises(Exception):
+            await bad_pool.upload_chunk(b"test", "chunk_0.bin")
+
+    assert any(
+        "discord_chunk_failed" in rec.message and "400" in rec.message and "40005" in rec.message
+        for rec in caplog.records
+    )
+
+    await bad_pool.close()
     await pool.close()
     await dispose_db(engine)
