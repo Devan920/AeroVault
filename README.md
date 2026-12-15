@@ -1,46 +1,36 @@
-# AeroDrive
+# AeroVault
 
-A clean, dark-mode personal cloud storage web app backed by multi-webhook chunked storage, featuring a Google Drive-inspired interface with subtle Frutiger Aero glass accents.
+Fast, minimalist personal cloud storage backed by multi-webhook chunked object storage, packaged as a responsive web app, installable PWA, and Capacitor Android application.
 
-## Features
+**Live Deployment:** https://aerovault-1.onrender.com
 
-- **8 MiB Automatic Chunking & Streaming**: Splits large files into 8 MiB chunks during upload and streams them back on-the-fly with full HTTP `Range` (`206 Partial Content`) support for instant video/audio seeking.
-- **Multi-Webhook Round-Robin Rotation**: Distributes chunks across your Discord webhooks (`DISCORD_WEBHOOKS`) in `.env` with proactive rate-limit cooldown tracking (`429` retry + rotation) and automatic URL refresh via `GET /webhooks/{id}/{token}/messages/{message_id}` when streaming or downloading.
-- **Database Metadata & Folders**: Tracks folder trees, file names, MIME types, sizes, and ordered chunk details (`webhook_index` + `message_id`) using async SQLAlchemy (`sqlite+aiosqlite` by default; switch to `postgresql+asyncpg` via `DATABASE_URL`).
-- **Privacy-First Minimalist UI**: Zero external storage branding in the interface. Includes drag-and-drop uploads, a live chunk-by-chunk progress dock, folder creation, rename, move, delete, search/filtering, and inline previews for images, audio, video, PDFs, and text/code.
-- **Multi-User Authentication & Security**: Email + password accounts hashed with `bcrypt`, JWT sessions (`HttpOnly` cookie + Bearer header), `ALLOW_REGISTRATION` lock toggle, `slowapi` rate limiting on login/register, security response headers, strict `ALLOWED_ORIGINS` CORS, and per-user `owner_id` isolation.
+## Key Features
 
-## Project Structure
+- **Parallel Chunked Uploads & Live Telemetry:** Slices files cleanly in the browser into 8 MiB raw binary parts (`application/octet-stream`), streams up to 4 concurrent parts with automatic retries, and displays real-time progress, speed (MB/s), and ETA.
+- **Multi-Webhook Rotation & Byte-Range Streaming:** Distributes chunks in round-robin across configured webhooks with shared `httpx` connection pooling, single-webhook pacing, `429` rate-limit backoff, automatic expired URL refresh, and HTTP `Range` (`206 Partial Content`) playback for audio and video.
+- **Native Dark Interface:** Grounded `#0B0C0E` matte dark palette, custom geometric AeroVault SVG logo and opening splash animation, weighted easing curves, haptic tap feedback, shimmer loading skeletons, offline/server wake-up banner, and inline previews for images, video, audio, PDFs, and text/code.
+- **Zero-Friction Personal Access:** Opens straight into the drive without sign-in screens or third-party storage fees.
+- **Mobile PWA & Native Android APK:** Installable from any mobile browser or compiled via Capacitor Android with custom adaptive launcher icons, matte dark native splash screen, and automatic web/APK update checks.
 
-```text
-├── backend/
-│   ├── app/
-│   │   ├── main.py              # FastAPI entrypoint & static SPA serving
-│   │   ├── config.py            # Environment settings
-│   │   ├── database.py          # Async SQLAlchemy engine (SQLite / PostgreSQL)
-│   │   ├── models.py            # Folder, FileRecord, FileChunk models
-│   │   ├── schemas.py           # Clean API schemas
-│   │   ├── auth.py              # JWT auth + brute-force rate limiter
-│   │   ├── routers/             # auth, drive, folders, files endpoints
-│   │   └── services/            # webhook_pool (rotation/refresh) & storage (Range streaming)
-│   └── tests/                   # Async pytest integration tests
-├── frontend/
-│   └── src/                     # React + Vite + Tailwind CSS UI
-├── requirements.txt
-├── requirements-dev.txt
-├── .env.example
-└── Dockerfile
-```
+## Tech Stack
+
+- **Backend:** Python 3.12, FastAPI, Uvicorn, `httpx`, SQLAlchemy (async), `aiosqlite` / PostgreSQL (`asyncpg`), Pydantic Settings
+- **Frontend:** React 18, Vite, Tailwind CSS, Lucide Icons, Web Service Worker
+- **Mobile Wrapper:** Capacitor 7 Android (`@capacitor/app`, `@capacitor/haptics`, `@capacitor/splash-screen`, `@capacitor/status-bar`)
+- **Deployment & CI:** Multi-stage `Dockerfile`, Render, GitHub Actions
 
 ## Local Development
 
-1. **Create `.env` from `.env.example`**
+1. **Configure environment variables**
+
    ```bash
    cp .env.example .env
    ```
-   Fill in `DISCORD_WEBHOOKS`, a strong `JWT_SECRET`, `ALLOW_REGISTRATION=true`, and `ALLOWED_ORIGINS`.
 
-2. **Install Python dependencies & run the backend**
+   Edit `.env` and add one or more webhook URLs in `DISCORD_WEBHOOKS`.
+
+2. **Install Python dependencies and start the API server**
+
    ```bash
    python -m venv .venv
    # Windows PowerShell: .venv\Scripts\Activate.ps1
@@ -49,29 +39,46 @@ A clean, dark-mode personal cloud storage web app backed by multi-webhook chunke
    uvicorn app.main:app --app-dir backend --reload --port 8000
    ```
 
-3. **Install Node dependencies & run the Vite frontend**
+3. **Install frontend dependencies and start Vite**
+
    ```bash
    cd frontend
    npm install
    npm run dev
    ```
-   Open `http://localhost:5173` (API requests proxy automatically to `http://127.0.0.1:8000`).
+
+   Open `http://localhost:5173`. API requests to `/api` and `/health` proxy to `http://127.0.0.1:8000`.
 
 4. **Run automated backend tests**
+
    ```bash
-   pytest backend/tests
+   pytest backend/tests -v
    ```
 
-## Switching to PostgreSQL
+## Cloud Deployment (Render)
 
-Update `DATABASE_URL` in `.env` (no code changes needed):
-```env
-DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@HOST:5432/DBNAME
-```
+1. Connect the repository to Render using the root multi-stage [`Dockerfile`](Dockerfile), which builds `frontend/dist` and serves both the SPA and API from FastAPI.
+2. Configure environment variables in Render:
+   - `DISCORD_WEBHOOKS`: One or more comma-separated webhook URLs.
+   - `ENVIRONMENT`: `production`
+   - `ALLOWED_ORIGINS`: Comma-separated allowed origins (defaults include `https://aerovault-1.onrender.com`).
+   - `DATABASE_URL`: SQLite (`sqlite+aiosqlite:////app/data/drive.db` with a persistent disk mounted at `/app/data`) or a managed PostgreSQL connection string (`postgresql+asyncpg://...`).
+   - Optional version controls: `APP_VERSION`, `MIN_APK_VERSION`, and `APK_DOWNLOAD_URL`.
+3. Health and version checks are exposed at `/health`, `/api/health`, and `/api/version`.
 
-## Deploying on Koyeb / Render
+## Android APK Build (GitHub Actions)
 
-1. Deploy directly from the included multi-stage `Dockerfile`.
-2. Configure environment variables (`DISCORD_WEBHOOKS`, `JWT_SECRET`, `ALLOW_REGISTRATION`, `ALLOWED_ORIGINS`, and optionally `DATABASE_URL`).
-3. **Important for persistence**: If using SQLite (`sqlite+aiosqlite:////app/data/drive.db`), attach a persistent volume at `/app/data`, or point `DATABASE_URL` to a managed PostgreSQL database so metadata persists across container restarts.
-4. Configure health check path to `/health`.
+Every push to `main` (and manual `workflow_dispatch`) triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml):
+
+1. Installs `android-app/` npm dependencies (`npm ci`) with Java 17/21 and Node.js.
+2. Runs `npx cap sync android` pointing to `https://aerovault-1.onrender.com` (see [`android-app/capacitor.config.json`](android-app/capacitor.config.json)).
+3. Runs `./gradlew assembleDebug --no-daemon` and uploads `app-debug.apk` as the `mycloud-android-debug-apk` workflow artifact.
+
+## Auto-Updates
+
+- **Web / PWA:** Updating and rebuilding `frontend/` updates the versioned Service Worker cache (`skipWaiting()` + `clients.claim()` + old cache cleanup). Active sessions detect deployed updates on load, focus, and periodic checks, showing `"Update available — Reloading…"` once active uploads finish.
+- **Android APK:** The app queries `/api/version` and compares `min_apk_version` / `version` against the native Android app version (`@capacitor/app`), prompting with a non-blocking update dialog when a newer APK build is required.
+
+---
+
+**AeroVault v2.0.0** — Built by Devanarayanan

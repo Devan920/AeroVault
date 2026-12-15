@@ -29,6 +29,13 @@ async def test_open_access_health_and_security_headers(
     assert health.headers["referrer-policy"] == "strict-origin-when-cross-origin"
     assert "camera=()" in health.headers["permissions-policy"]
 
+    version_res = await client.get("/api/version")
+    assert version_res.status_code == 200
+    version_json = version_res.json()
+    assert version_json["version"] == "2.0.0"
+    assert version_json["min_apk_version"] == "2.0.0"
+    assert version_json["apk_download_url"].startswith("https://")
+
     drive = await client.get("/api/drive")
     assert drive.status_code == 200
     assert drive.json()["folders"] == []
@@ -578,7 +585,7 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         sw_res = await ac.get("/service-worker.js")
         assert sw_res.status_code == 200
         assert "javascript" in sw_res.headers["content-type"].lower()
-        assert "aerovault-shell-v7" in sw_res.text
+        assert "aerovault-shell-v8" in sw_res.text
 
         index_res = await ac.get("/")
         assert index_res.status_code == 200

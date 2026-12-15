@@ -80,7 +80,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="AeroVault",
         description="Personal cloud storage service",
-        version="2.0.0",
+        version=app_settings.app_version,
         lifespan=lifespan,
     )
 
@@ -165,6 +165,16 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 detail="Database unavailable",
             ) from exc
         return {"status": "ok", "database": "connected"}
+
+    @app.get("/api/version", tags=["system"])
+    async def get_app_version(
+        settings: Settings = Depends(get_settings),
+    ) -> dict[str, str]:
+        return {
+            "version": settings.app_version,
+            "min_apk_version": settings.min_apk_version,
+            "apk_download_url": settings.apk_download_url,
+        }
 
     app.include_router(drive.router)
     app.include_router(folders.router)

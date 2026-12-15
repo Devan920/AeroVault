@@ -3,25 +3,18 @@ from __future__ import annotations
 import json
 import logging
 import re
-import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import List
 
-from pydantic import AliasChoices, Field, PrivateAttr
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-WEAK_JWT_SECRETS = {
-    "",
-    "replace-with-a-long-random-secret-key",
-    "dev-secret-change-in-production-please",
-    "changeme",
-    "secret",
-}
+APP_VERSION = "2.0.0"
+DEFAULT_APK_DOWNLOAD_URL = "https://github.com/Devan920/AeroVault/releases/latest"
 
 
 def _resolve_env_files() -> tuple[str, ...]:
@@ -56,6 +49,18 @@ class Settings(BaseSettings):
         default="development",
         validation_alias=AliasChoices("ENVIRONMENT", "ENV"),
     )
+    app_version: str = Field(
+        default=APP_VERSION,
+        validation_alias=AliasChoices("APP_VERSION", "AEROVAULT_VERSION"),
+    )
+    min_apk_version: str = Field(
+        default=APP_VERSION,
+        validation_alias=AliasChoices("MIN_APK_VERSION"),
+    )
+    apk_download_url: str = Field(
+        default=DEFAULT_APK_DOWNLOAD_URL,
+        validation_alias=AliasChoices("APK_DOWNLOAD_URL", "GITHUB_RELEASES_URL"),
+    )
     discord_webhook_urls: str = Field(
         default="",
         validation_alias=AliasChoices(
@@ -64,17 +69,6 @@ class Settings(BaseSettings):
             "DISCORD_WEBHOOK",
             "WEBHOOK_URLS",
         ),
-    )
-    jwt_secret: str = Field(
-        default="",
-        validation_alias=AliasChoices("JWT_SECRET"),
-    )
-    jwt_algorithm: str = "HS256"
-    jwt_expire_hours: int = 168
-
-    allow_registration: bool = Field(
-        default=True,
-        validation_alias=AliasChoices("ALLOW_REGISTRATION"),
     )
 
     database_url: str = "sqlite+aiosqlite:///./data/drive.db"
@@ -89,7 +83,9 @@ class Settings(BaseSettings):
     static_dir: str = ""
     allowed_origins: str = Field(
         default=(
+            "https://aerovault-1.onrender.com,"
             "https://desktop-k9ggiuq.tailad05a7.ts.net,"
+            "capacitor://localhost,https://localhost,"
             "http://localhost:5173,http://127.0.0.1:5173,"
             "http://localhost:8000,http://127.0.0.1:8000"
         ),
@@ -97,29 +93,9 @@ class Settings(BaseSettings):
     )
     discord_request_timeout: float = 120.0
 
-    _ephemeral_jwt_secret: str = PrivateAttr(default="")
-
     @property
     def is_production(self) -> bool:
         return self.environment.strip().lower() in {"production", "prod"}
-
-    def get_signing_key(self) -> str:
-        """Return configured JWT_SECRET or raise in production if missing/weak."""
-        raw = (self.jwt_secret or "").strip()
-        if raw and raw.lower() not in WEAK_JWT_SECRETS and len(raw) >= 16:
-            return raw
-
-        if self.is_production:
-            raise RuntimeError(
-                "JWT_SECRET must be set to a strong random secret (at least 16 characters) when ENVIRONMENT=production."
-            )
-
-        if not self._ephemeral_jwt_secret:
-            logger.warning(
-                "JWT_SECRET is missing or weak; generating an ephemeral signing key for this process. Set a strong JWT_SECRET in .env."
-            )
-            self._ephemeral_jwt_secret = secrets.token_hex(32)
-        return self._ephemeral_jwt_secret
 
     @property
     def webhook_urls(self) -> List[str]:

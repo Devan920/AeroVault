@@ -165,7 +165,7 @@ export default function Sidebar({
 
         <div className="px-1.5 flex items-center justify-between gap-2 text-[11px] text-inkSubtle">
           <span className="whitespace-nowrap">AeroVault • Built by Devanarayanan</span>
-          <span className="font-mono shrink-0">v2.0</span>
+          <span className="font-mono shrink-0">v2.0.0</span>
         </div>
       </div>
     </aside>

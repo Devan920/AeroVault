@@ -148,6 +148,8 @@ async function apiRequest(path, options = {}) {
 }
 
 export const api = {
+  getVersion: () => apiRequest("/api/version"),
+
   listDrive: ({ folderId = null, view = "browse", sortBy = "name", sortOrder = "asc" } = {}) => {
     const params = new URLSearchParams({ view, sort_by: sortBy, sort_order: sortOrder });
     if (folderId) params.set("folder_id", folderId);

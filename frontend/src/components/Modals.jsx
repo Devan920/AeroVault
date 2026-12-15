@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Cloud,
+  Download,
   Folder,
   FolderPlus,
   HardDrive,
@@ -410,7 +411,58 @@ export function StorageModal({ open, stats, onClose, onRefresh }) {
 
         <div className="pt-2 border-t border-hairline flex items-center justify-between text-[11px] text-inkSubtle">
           <span>AeroVault • Built by Devanarayanan</span>
-          <span className="font-mono">v2.0</span>
+          <span className="font-mono">v2.0.0</span>
+        </div>
+      </div>
+    </ModalFrame>
+  );
+}
+
+export function ApkUpdateModal({ updateInfo, onClose }) {
+  if (!updateInfo) return null;
+
+  return (
+    <ModalFrame title="Update available" icon={Download} onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-inkMuted leading-relaxed">
+          A newer version of the AeroVault Android app is available for download.
+        </p>
+
+        <div className="bg-canvas border border-hairline rounded-lg px-3.5 py-2.5 flex items-center justify-between text-xs">
+          <span className="text-inkMuted">
+            Installed{" "}
+            <span className="font-mono text-ink">v{updateInfo.currentVersion}</span>
+          </span>
+          <span className="text-inkMuted">
+            Latest{" "}
+            <span className="font-mono text-accent">v{updateInfo.latestVersion}</span>
+          </span>
+        </div>
+
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic("light");
+              onClose();
+            }}
+            className="av-pressable min-h-[40px] px-4 text-xs font-medium rounded-lg text-inkMuted hover:text-ink hover:bg-surfaceHover"
+          >
+            Later
+          </button>
+          <a
+            href={updateInfo.downloadUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => {
+              triggerHaptic("medium");
+              onClose();
+            }}
+            className="av-pressable min-h-[40px] px-4 text-xs font-medium rounded-lg bg-accent hover:bg-accentHover text-white inline-flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <span>Download APK</span>
+          </a>
         </div>
       </div>
     </ModalFrame>

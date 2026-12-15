@@ -7,7 +7,6 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -42,70 +41,6 @@ def sanitize_item_name(raw: str) -> str:
     if len(cleaned) > 255:
         raise ValueError("Name must be 255 characters or fewer")
     return cleaned
-
-
-def normalize_email(raw: str) -> str:
-    cleaned = (raw or "").strip().lower()
-    if not EMAIL_RE.match(cleaned) or len(cleaned) > 255:
-        raise ValueError("Please provide a valid email address")
-    return cleaned
-
-
-class RegisterRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
-    username: str = Field(min_length=2, max_length=80)
-    password: str = Field(min_length=8, max_length=72)
-
-    @field_validator("email")
-    @classmethod
-    def validate_email(cls, v: str) -> str:
-        return normalize_email(v)
-
-    @field_validator("username")
-    @classmethod
-    def validate_username(cls, v: str) -> str:
-        cleaned = CONTROL_CHARS_RE.sub("", v or "").strip()
-        if len(cleaned) < 2:
-            raise ValueError("Username must be at least 2 characters")
-        return cleaned
-
-    @field_validator("password")
-    @classmethod
-    def validate_password(cls, v: str) -> str:
-        if len(v.encode("utf-8")) > 72:
-            raise ValueError("Password must be 72 bytes or fewer")
-        return v
-
-
-class LoginRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=1, max_length=128)
-
-    @field_validator("email")
-    @classmethod
-    def validate_email(cls, v: str) -> str:
-        return normalize_email(v)
-
-
-class UserResponse(BaseModel):
-    id: str
-    email: str
-    username: str
-    role: str
-    is_active: bool
-    created_at: datetime
-
-
-class AuthResponse(BaseModel):
-    authenticated: bool
-    access_token: Optional[str] = None
-    expires_at: Optional[datetime] = None
-    user: Optional[UserResponse] = None
-
-
-class AuthConfigResponse(BaseModel):
-    allow_registration: bool
-    has_users: bool
 
 
 class FolderCreate(BaseModel):

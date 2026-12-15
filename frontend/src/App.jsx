@@ -6,6 +6,7 @@ import BottomNav from "./components/BottomNav";
 import Breadcrumbs from "./components/Breadcrumbs";
 import FileBrowser from "./components/FileBrowser";
 import {
+  ApkUpdateModal,
   DeleteConfirmModal,
   MoveModal,
   NewFolderModal,
@@ -17,6 +18,7 @@ import Sidebar from "./components/Sidebar";
 import SplashScreen from "./components/SplashScreen";
 import TopBar from "./components/TopBar";
 import UploadQueue from "./components/UploadQueue";
+import { setupAutoUpdater, triggerSafeReload } from "./utils/updater";
 
 const SPLASH_SESSION_KEY = "aerovault_splash_shown";
 const MAX_CONCURRENT_FILES = 2;
@@ -58,6 +60,8 @@ export default function App() {
   const [connectionIssue, setConnectionIssue] = useState(() =>
     typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : null
   );
+  const [pendingWebUpdate, setPendingWebUpdate] = useState(false);
+  const [apkUpdateInfo, setApkUpdateInfo] = useState(null);
 
   const dragCounterRef = useRef(0);
   const fileInputRef = useRef(null);
@@ -193,6 +197,23 @@ export default function App() {
       window.removeEventListener("offline", handleOffline);
     };
   }, [loadDriveData, loadStats]);
+
+  const hasActiveUploads = uploads.some((u) => u.status === "uploading");
+
+  useEffect(() => {
+    return setupAutoUpdater({
+      onWebUpdateDetected: () => setPendingWebUpdate(true),
+      onApkUpdateAvailable: (info) => setApkUpdateInfo(info),
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!pendingWebUpdate || hasActiveUploads) return;
+    const timer = setTimeout(() => {
+      triggerSafeReload();
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [pendingWebUpdate, hasActiveUploads]);
 
   useEffect(() => {
     const delay = isSearching ? 220 : 0;
@@ -514,6 +535,28 @@ export default function App() {
           />
 
             <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-4 lg:px-6 pt-3.5 pb-[calc(84px+env(safe-area-inset-bottom))] lg:pb-12 min-w-0">
+              {pendingWebUpdate && (
+                <div className="av-view-enter mb-3 px-3.5 py-2.5 rounded-lg bg-surface border border-accent/35 flex items-center justify-between gap-2.5 text-xs">
+                  <div className="flex items-center gap-2 min-w-0 text-ink">
+                    <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" strokeWidth={1.75} />
+                    <span className="truncate">
+                      {hasActiveUploads
+                        ? "Update ready — reloading when uploads finish"
+                        : "Update available — Reloading…"}
+                    </span>
+                  </div>
+                  {!hasActiveUploads && (
+                    <button
+                      type="button"
+                      onClick={() => triggerSafeReload()}
+                      className="av-pressable inline-flex items-center px-2.5 h-7 rounded-md bg-accent hover:bg-accentHover text-white font-medium shrink-0"
+                    >
+                      Reload
+                    </button>
+                  )}
+                </div>
+              )}
+
               {connectionIssue && (
                 <div className="av-view-enter mb-3 px-3.5 py-2.5 rounded-lg bg-surface border border-hairline flex items-center justify-between gap-2.5 text-xs">
                   <div className="flex items-center gap-2 min-w-0 text-inkMuted">
@@ -648,6 +691,11 @@ export default function App() {
             loadDriveData();
             loadStats();
           }}
+        />
+
+        <ApkUpdateModal
+          updateInfo={apkUpdateInfo}
+          onClose={() => setApkUpdateInfo(null)}
         />
 
         {toast && (
