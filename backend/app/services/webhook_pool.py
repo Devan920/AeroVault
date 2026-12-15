@@ -342,6 +342,25 @@ class WebhookPool:
 
                 if response.status_code not in (200, 201):
                     snippet = _sanitize_response_snippet(response)
+                    if (
+                        len(self._nodes) > 1
+                        and response.status_code in (400, 401, 403, 404)
+                        and attempt < attempts - 1
+                    ):
+                        await self._mark_cooldown(node, 300.0)
+                        last_status = response.status_code
+                        last_snippet = snippet
+                        last_error = UpstreamStorageError(
+                            f"Storage node returned {response.status_code}"
+                        )
+                        logger.error(
+                            "discord_chunk_failed_rotating node=%d chunk=%s status=%d response=%r",
+                            node.index,
+                            chunk_filename,
+                            response.status_code,
+                            snippet,
+                        )
+                        continue
                     logger.error(
                         "discord_chunk_failed node=%d chunk=%s status=%d response=%r",
                         node.index,

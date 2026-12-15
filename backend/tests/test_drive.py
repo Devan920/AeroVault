@@ -906,3 +906,150 @@ async def test_mkv_and_exe_upload_as_neutral_bin_and_log_discord_errors(
     await bad_pool.close()
     await pool.close()
     await dispose_db(engine)
+
+
+@pytest.mark.asyncio
+async def test_image_uploads_and_unhealthy_webhook_failover_across_pool(
+    tmp_path: Path,
+    mock_discord,
+    caplog,
+) -> None:
+    """Images (.jpg/.png/.webp) upload as neutral .bin chunks and survive 404 webhooks in multi-node pools."""
+    inner_transport = mock_discord.build_transport()
+
+    class UnhealthyFirstWebhookTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if (
+                request.method == "POST"
+                and "/api/webhooks/wh1/" in path
+                and "/messages/" not in path
+            ):
+                return httpx.Response(
+                    404,
+                    json={"message": "Unknown Webhook", "code": 10015},
+                )
+            return await inner_transport.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await inner_transport.aclose()
+
+    multi_settings = Settings(
+        ENVIRONMENT="development",
+        DISCORD_WEBHOOKS=(
+            "https://discord.com/api/webhooks/wh1/tok1,"
+            "https://discord.com/api/webhooks/wh2/tok2,"
+            "https://discord.com/api/webhooks/wh3/tok3"
+        ),
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'images_failover.db').as_posix()}",
+        chunk_size_bytes=1024,
+        static_dir="",
+    )
+    engine = create_engine_from_url(multi_settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=multi_settings)
+    app.state.settings = multi_settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=multi_settings.webhook_urls,
+        transport=UnhealthyFirstWebhookTransport(),
+    )
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: multi_settings
+    app.dependency_overrides[get_db] = override_db
+
+    jpg_bytes = b"\xff\xd8\xff\xe0" + (b"jpeg-data-" * 60)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + (b"png-data-" * 60)
+    webp_bytes = b"RIFF\x24\x00\x00\x00WEBPVP8 " + (b"webp-data-" * 60)
+
+    with caplog.at_level("INFO"):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as ac:
+            # 1) Chunked .jpg upload hitting broken wh1 first -> rotates cleanly to wh2
+            init_jpg = await ac.post(
+                "/api/files/uploads/init",
+                json={
+                    "filename": "photo.jpg",
+                    "mime_type": "image/jpeg",
+                    "total_size": len(jpg_bytes),
+                },
+            )
+            assert init_jpg.status_code == 201
+            jpg_id = init_jpg.json()["upload_id"]
+            put_jpg = await ac.put(
+                f"/api/files/uploads/{jpg_id}/chunks/0",
+                files={"chunk": ("part_0.bin", jpg_bytes, "application/octet-stream")},
+            )
+            assert put_jpg.status_code == 200
+            done_jpg = await ac.post(f"/api/files/uploads/{jpg_id}/complete")
+            assert done_jpg.status_code == 200
+            jpg_meta = done_jpg.json()
+            assert jpg_meta["name"] == "photo.jpg"
+            assert jpg_meta["mime_type"] == "image/jpeg"
+            assert jpg_meta["preview_kind"] == "image"
+
+            # 2) Direct single-file .png upload
+            up_png = await ac.post(
+                "/api/files/upload",
+                files={"file": ("graphic.png", png_bytes, "image/png")},
+            )
+            assert up_png.status_code == 201
+            png_meta = up_png.json()
+            assert png_meta["name"] == "graphic.png"
+            assert png_meta["mime_type"] == "image/png"
+            assert png_meta["preview_kind"] == "image"
+
+            # 3) Chunked .webp upload using raw octet-stream body
+            init_webp = await ac.post(
+                "/api/files/uploads/init",
+                json={
+                    "filename": "banner.webp",
+                    "mime_type": "image/webp",
+                    "total_size": len(webp_bytes),
+                },
+            )
+            assert init_webp.status_code == 201
+            webp_id = init_webp.json()["upload_id"]
+            put_webp = await ac.put(
+                f"/api/files/uploads/{webp_id}/chunks/0",
+                content=webp_bytes,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert put_webp.status_code == 200
+            done_webp = await ac.post(f"/api/files/uploads/{webp_id}/complete")
+            assert done_webp.status_code == 200
+            webp_meta = done_webp.json()
+            assert webp_meta["name"] == "banner.webp"
+            assert webp_meta["mime_type"] == "image/webp"
+            assert webp_meta["preview_kind"] == "image"
+
+            # All three images stream back byte-for-byte
+            assert (await ac.get(f"/api/files/{jpg_id}/content")).content == jpg_bytes
+            assert (await ac.get(f"/api/files/{png_meta['id']}/content")).content == png_bytes
+            assert (await ac.get(f"/api/files/{webp_id}/content")).content == webp_bytes
+
+    log_text = "\n".join(rec.message for rec in caplog.records)
+    assert "discord_chunk_failed_rotating" in log_text
+    assert "404" in log_text
+    assert "all_chunks_done" in log_text
+    assert "returning_200" in log_text
+
+    assert len(mock_discord.uploads) == 3
+    assert all(wh_id in {"wh2", "wh3"} for wh_id, _msg_id, _raw in mock_discord.uploads)
+    assert all(meta["filename"] == "chunk_0.bin" for meta in mock_discord.upload_metadata)
+    assert all(
+        meta["content_type"] == "application/octet-stream"
+        for meta in mock_discord.upload_metadata
+    )
+
+    await pool.close()
+    await dispose_db(engine)
+
