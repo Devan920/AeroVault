@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -9,17 +9,81 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { api, formatErrorMessage } from "../api/client";
 import FileIcon from "./FileIcon";
 import { formatBytes, getReadableType } from "../utils/format";
 import { triggerHaptic } from "../utils/haptics";
 
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+function PdfPageCanvas({ pdfDoc, pageNumber, zoomScale }) {
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask = null;
+
+    async function drawPage() {
+      const canvas = canvasRef.current;
+      if (!canvas || !pdfDoc) return;
+      const page = await pdfDoc.getPage(pageNumber);
+      if (cancelled) return;
+
+      const baseViewport = page.getViewport({ scale: 1 });
+      const maxCssWidth = Math.min(860, Math.max(280, window.innerWidth - 48));
+      const fitScale = (maxCssWidth / baseViewport.width) * zoomScale;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const viewport = page.getViewport({ scale: fitScale * dpr });
+
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
+      canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      renderTask = page.render({ canvasContext: ctx, viewport });
+      try {
+        await renderTask.promise;
+      } catch (err) {
+        if (err?.name !== "RenderingCancelledException") {
+          throw err;
+        }
+      }
+    }
+
+    drawPage().catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (renderTask?.cancel) {
+        try {
+          renderTask.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [pdfDoc, pageNumber, zoomScale]);
+
+  return (
+    <div className="rounded-lg overflow-hidden border border-hairline bg-white shadow-lg mx-auto">
+      <canvas ref={canvasRef} className="block" />
+    </div>
+  );
+}
+
 export default function PreviewModal({ file, files, onSelectFile, onClose, onDownload }) {
   const [zoomed, setZoomed] = useState(false);
+  const [mediaError, setMediaError] = useState(false);
   const [textContent, setTextContent] = useState("");
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState("");
-  const [pdfBlobUrl, setPdfBlobUrl] = useState("");
+  const [pdfDoc, setPdfDoc] = useState(null);
+  const [pdfPageCount, setPdfPageCount] = useState(0);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -30,9 +94,11 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
 
   useEffect(() => {
     setZoomed(false);
+    setMediaError(false);
     setTextContent("");
     setTextError("");
-    setPdfBlobUrl("");
+    setPdfDoc(null);
+    setPdfPageCount(0);
     setPdfError("");
     setCopied(false);
 
@@ -58,17 +124,19 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
 
     if (file.preview_kind === "pdf") {
       let active = true;
-      let createdUrl = "";
+      let loadedDoc = null;
       setPdfLoading(true);
       api
-        .fetchPdfBlobUrl(file.id)
-        .then((url) => {
-          createdUrl = url;
-          if (active) {
-            setPdfBlobUrl(url);
-          } else {
-            URL.revokeObjectURL(url);
+        .fetchPdfBytes(file.id)
+        .then(async (bytes) => {
+          const loadingTask = pdfjsLib.getDocument({ data: bytes });
+          loadedDoc = await loadingTask.promise;
+          if (!active) {
+            await loadedDoc.destroy();
+            return;
           }
+          setPdfDoc(loadedDoc);
+          setPdfPageCount(loadedDoc.numPages || 0);
         })
         .catch((err) => {
           if (active) setPdfError(formatErrorMessage(err, "Could not load document preview"));
@@ -78,7 +146,9 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
         });
       return () => {
         active = false;
-        if (createdUrl) URL.revokeObjectURL(createdUrl);
+        if (loadedDoc?.destroy) {
+          loadedDoc.destroy().catch(() => {});
+        }
       };
     }
   }, [file]);
@@ -129,7 +199,7 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {file.preview_kind === "image" && (
+          {(file.preview_kind === "image" || file.preview_kind === "pdf") && (
             <button
               type="button"
               onClick={() => setZoomed((z) => !z)}
@@ -205,30 +275,73 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
           className="av-modal-enter w-full h-full flex items-center justify-center min-w-0 min-h-0"
         >
           {file.preview_kind === "image" && (
-            <div className="overflow-auto max-w-full max-h-full flex items-center justify-center">
-              <img
-                src={streamUrl}
-                alt={file.name}
-                draggable={false}
-                onClick={() => setZoomed((z) => !z)}
-                className={`rounded-lg border border-hairline ${
-                  zoomed
-                    ? "max-w-none max-h-none cursor-zoom-out"
-                    : "max-h-[78dvh] max-w-full object-contain cursor-zoom-in"
-                }`}
-              />
-            </div>
+            mediaError ? (
+              <div className="bg-surface border border-hairline rounded-xl p-6 max-w-sm w-full text-center flex flex-col items-center">
+                <FileIcon previewKind={file.preview_kind} filename={file.name} size="lg" />
+                <div className="text-sm font-medium text-ink mt-4 break-words max-w-full">
+                  {file.name}
+                </div>
+                <p className="text-xs text-inkMuted mt-2 mb-4">
+                  Unable to render this image format inline on your device.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onDownload(file)}
+                  className="av-pressable h-10 px-4 bg-accent hover:bg-accentHover text-white text-xs font-medium rounded-lg flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" strokeWidth={1.5} />
+                  <span>Download image</span>
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-auto max-w-full max-h-full flex items-center justify-center">
+                <img
+                  src={streamUrl}
+                  alt={file.name}
+                  draggable={false}
+                  onClick={() => setZoomed((z) => !z)}
+                  onError={() => setMediaError(true)}
+                  className={`rounded-lg border border-hairline ${
+                    zoomed
+                      ? "max-w-none max-h-none cursor-zoom-out"
+                      : "max-h-[78dvh] max-w-full object-contain cursor-zoom-in"
+                  }`}
+                />
+              </div>
+            )
           )}
 
           {file.preview_kind === "video" && (
-            <video
-              key={file.id}
-              src={streamUrl}
-              controls
-              autoPlay
-              playsInline
-              className="max-h-[78dvh] max-w-full rounded-lg border border-hairline bg-black"
-            />
+            mediaError ? (
+              <div className="bg-surface border border-hairline rounded-xl p-6 max-w-sm w-full text-center flex flex-col items-center">
+                <FileIcon previewKind={file.preview_kind} filename={file.name} size="lg" />
+                <div className="text-sm font-medium text-ink mt-4 break-words max-w-full">
+                  {file.name}
+                </div>
+                <p className="text-xs text-inkMuted mt-2 mb-4">
+                  This video codec isn&apos;t supported for direct inline playback here.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onDownload(file)}
+                  className="av-pressable h-10 px-4 bg-accent hover:bg-accentHover text-white text-xs font-medium rounded-lg flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" strokeWidth={1.5} />
+                  <span>Download video</span>
+                </button>
+              </div>
+            ) : (
+              <video
+                key={file.id}
+                src={streamUrl}
+                controls
+                autoPlay
+                playsInline
+                preload="metadata"
+                onError={() => setMediaError(true)}
+                className="max-h-[78dvh] max-w-full rounded-lg border border-hairline bg-black"
+              />
+            )
           )}
 
           {file.preview_kind === "audio" && (
@@ -242,13 +355,26 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
               <div className="text-xs text-inkMuted mt-1 mb-5">
                 {formatBytes(file.size)}
               </div>
-              <audio
-                key={file.id}
-                src={streamUrl}
-                controls
-                autoPlay
-                className="w-full"
-              />
+              {mediaError ? (
+                <button
+                  type="button"
+                  onClick={() => onDownload(file)}
+                  className="av-pressable h-10 px-4 bg-accent hover:bg-accentHover text-white text-xs font-medium rounded-lg flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" strokeWidth={1.5} />
+                  <span>Download audio</span>
+                </button>
+              ) : (
+                <audio
+                  key={file.id}
+                  src={streamUrl}
+                  controls
+                  autoPlay
+                  preload="metadata"
+                  onError={() => setMediaError(true)}
+                  className="w-full"
+                />
+              )}
             </div>
           )}
 
@@ -256,14 +382,32 @@ export default function PreviewModal({ file, files, onSelectFile, onClose, onDow
             pdfLoading ? (
               <div className="w-full max-w-3xl h-[65dvh] rounded-lg border border-hairline av-skeleton" />
             ) : pdfError ? (
-              <div className="text-xs text-[#F28B82]">{pdfError}</div>
-            ) : pdfBlobUrl ? (
-              <iframe
-                key={file.id}
-                src={pdfBlobUrl}
-                title={file.name}
-                className="w-full h-[78dvh] max-w-5xl rounded-lg border border-hairline bg-white"
-              />
+              <div className="bg-surface border border-hairline rounded-xl p-6 max-w-sm w-full text-center flex flex-col items-center">
+                <FileIcon previewKind={file.preview_kind} filename={file.name} size="lg" />
+                <div className="text-xs text-[#F28B82] mt-3 mb-4">{pdfError}</div>
+                <button
+                  type="button"
+                  onClick={() => onDownload(file)}
+                  className="av-pressable h-10 px-4 bg-accent hover:bg-accentHover text-white text-xs font-medium rounded-lg flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" strokeWidth={1.5} />
+                  <span>Download PDF</span>
+                </button>
+              </div>
+            ) : pdfDoc && pdfPageCount > 0 ? (
+              <div className="w-full h-full max-h-[78dvh] overflow-auto px-1 py-2 space-y-3">
+                <div className="text-center text-[11px] font-mono text-inkMuted">
+                  {pdfPageCount} {pdfPageCount === 1 ? "page" : "pages"}
+                </div>
+                {Array.from({ length: pdfPageCount }, (_, idx) => (
+                  <PdfPageCanvas
+                    key={`${file.id}-p-${idx + 1}-${zoomed ? "z" : "fit"}`}
+                    pdfDoc={pdfDoc}
+                    pageNumber={idx + 1}
+                    zoomScale={zoomed ? 1.45 : 1}
+                  />
+                ))}
+              </div>
             ) : null
           )}
 

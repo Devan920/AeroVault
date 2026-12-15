@@ -49,6 +49,10 @@ class Settings(BaseSettings):
         default="development",
         validation_alias=AliasChoices("ENVIRONMENT", "ENV"),
     )
+    debug: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("DEBUG"),
+    )
     app_version: str = Field(
         default=APP_VERSION,
         validation_alias=AliasChoices("APP_VERSION", "AEROVAULT_VERSION"),
@@ -70,8 +74,26 @@ class Settings(BaseSettings):
             "WEBHOOK_URLS",
         ),
     )
+    discord_metadata_webhook: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "DISCORD_METADATA_WEBHOOK",
+            "METADATA_BACKUP_WEBHOOK",
+        ),
+    )
+    metadata_snapshot_message_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("METADATA_SNAPSHOT_MESSAGE_ID"),
+    )
+    metadata_backup_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("METADATA_BACKUP_ENABLED"),
+    )
 
-    database_url: str = "sqlite+aiosqlite:///./data/drive.db"
+    database_url: str = Field(
+        default="sqlite+aiosqlite:///./data/drive.db",
+        validation_alias=AliasChoices("DATABASE_URL"),
+    )
     chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB max
     max_upload_file_bytes: int = Field(
         default=5 * 1024 * 1024 * 1024,  # 5 GiB
@@ -134,6 +156,15 @@ class Settings(BaseSettings):
         if url.startswith("sqlite:///") and not url.startswith("sqlite+aiosqlite:///"):
             return "sqlite+aiosqlite:///" + url[len("sqlite:///") :]
         return url
+
+    @property
+    def is_external_database(self) -> bool:
+        """True when DATABASE_URL points to PostgreSQL rather than local SQLite."""
+        return not self.async_database_url.startswith("sqlite")
+
+    @property
+    def metadata_backup_webhook_url(self) -> str:
+        return self.discord_metadata_webhook.strip().strip('"').strip("'").rstrip("/")
 
     @property
     def cors_origin_list(self) -> List[str]:

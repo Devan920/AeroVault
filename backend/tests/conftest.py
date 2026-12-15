@@ -29,6 +29,7 @@ class MockDiscordServer:
         self.refreshed: list[tuple[str, str]] = []
         self.rate_limit_once_webhook: str | None = None
         self.expired_urls: set[str] = set()
+        self.webhook_names: dict[str, str] = {}
         self._seq = 1000
 
     def build_transport(self) -> httpx.AsyncBaseTransport:
@@ -76,19 +77,45 @@ class MockDiscordServer:
                     )
 
                 body = request.content
-                header_slice = body[:512].decode("utf-8", errors="ignore")
+                header_slice = body[:1024].decode("utf-8", errors="ignore")
                 fn_match = __import__("re").search(r'filename="([^"]+)"', header_slice)
                 ct_match = __import__("re").search(r'Content-Type:\s*([^\r\n]+)', header_slice, __import__("re").I)
-                server.upload_metadata.append(
-                    {
-                        "filename": fn_match.group(1) if fn_match else "",
-                        "content_type": ct_match.group(1).strip() if ct_match else "",
-                    }
-                )
-                marker = b"\r\n\r\n"
-                first = body.find(marker)
-                last = body.rfind(b"\r\n--")
-                raw_chunk = body[first + 4 : last] if first != -1 and last != -1 else body
+                uploaded_filename = fn_match.group(1) if fn_match else ""
+                if not uploaded_filename:
+                    full_text = body.decode("latin1", errors="ignore")
+                    fn_match = __import__("re").search(r'filename="([^"]+)"', full_text)
+                    ct_match = __import__("re").search(
+                        r'filename="[^"]+"[\s\S]{0,120}?Content-Type:\s*([^\r\n]+)',
+                        full_text,
+                        __import__("re").I,
+                    )
+                    uploaded_filename = fn_match.group(1) if fn_match else ""
+                if uploaded_filename != "aerovault_metadata.bin":
+                    server.upload_metadata.append(
+                        {
+                            "filename": uploaded_filename,
+                            "content_type": ct_match.group(1).strip() if ct_match else "",
+                        }
+                    )
+                if fn_match:
+                    boundary = body.split(b"\r\n", 1)[0]
+                    fn_pos = body.find(b'filename="')
+                    part_hdr_end = body.find(b"\r\n\r\n", fn_pos)
+                    next_boundary = (
+                        body.find(b"\r\n" + boundary, part_hdr_end + 4)
+                        if part_hdr_end != -1
+                        else -1
+                    )
+                    raw_chunk = (
+                        body[part_hdr_end + 4 : next_boundary]
+                        if part_hdr_end != -1 and next_boundary != -1
+                        else body
+                    )
+                else:
+                    marker = b"\r\n\r\n"
+                    first = body.find(marker)
+                    last = body.rfind(b"\r\n--")
+                    raw_chunk = body[first + 4 : last] if first != -1 and last != -1 else body
 
                 server._seq += 1
                 msg_id = str(server._seq)
@@ -97,7 +124,8 @@ class MockDiscordServer:
                     f"https://cdn.mock.local/cdn/{wh_id}/{msg_id}/v1/chunk.bin"
                     "?ex=7fffffff&is=67000000&hm=abc123"
                 )
-                server.uploads.append((wh_id, msg_id, raw_chunk))
+                if uploaded_filename != "aerovault_metadata.bin":
+                    server.uploads.append((wh_id, msg_id, raw_chunk))
                 server.messages[(wh_id, msg_id)] = {
                     "id": msg_id,
                     "webhook_id": wh_id,
@@ -112,12 +140,71 @@ class MockDiscordServer:
                         "attachments": [
                             {
                                 "id": att_id,
-                                "filename": "chunk.bin",
+                                "filename": uploaded_filename or "chunk.bin",
                                 "size": len(raw_chunk),
                                 "url": cdn_url,
                             }
                         ],
                     },
+                )
+
+            if request.method == "PATCH" and "/api/webhooks/" in path and "/messages/" in path:
+                segs = path.strip("/").split("/")
+                wh_id = segs[2]
+                msg_id = segs[-1]
+                msg = server.messages.get((wh_id, msg_id))
+                if not msg:
+                    return httpx.Response(404, json={"message": "Unknown Message"})
+                body = request.content
+                boundary = body.split(b"\r\n", 1)[0]
+                fn_pos = body.find(b'filename="')
+                part_hdr_end = body.find(b"\r\n\r\n", fn_pos) if fn_pos != -1 else -1
+                next_boundary = (
+                    body.find(b"\r\n" + boundary, part_hdr_end + 4)
+                    if part_hdr_end != -1
+                    else -1
+                )
+                raw_chunk = (
+                    body[part_hdr_end + 4 : next_boundary]
+                    if part_hdr_end != -1 and next_boundary != -1
+                    else body
+                )
+                msg["data"] = raw_chunk
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": msg_id,
+                        "webhook_id": wh_id,
+                        "attachments": [
+                            {
+                                "id": "99998",
+                                "filename": "aerovault_metadata.bin",
+                                "size": len(raw_chunk),
+                                "url": msg["url"],
+                            }
+                        ],
+                    },
+                )
+
+            if request.method == "GET" and "/api/webhooks/" in path and "/messages/" not in path:
+                segs = path.strip("/").split("/")
+                wh_id = segs[2]
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": wh_id,
+                        "name": server.webhook_names.get(wh_id, f"Vault {wh_id}"),
+                    },
+                )
+
+            if request.method == "PATCH" and "/api/webhooks/" in path and "/messages/" not in path:
+                segs = path.strip("/").split("/")
+                wh_id = segs[2]
+                payload = __import__("json").loads(request.content.decode("utf-8"))
+                server.webhook_names[wh_id] = str(payload.get("name") or "")
+                return httpx.Response(
+                    200,
+                    json={"id": wh_id, "name": server.webhook_names[wh_id]},
                 )
 
             if request.method == "GET" and "/messages/" in path:

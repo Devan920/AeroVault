@@ -33,6 +33,11 @@ class WebhookNode:
         parts = urlsplit(self.url)
         return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), urlencode(params), ""))
 
+    def info_url(self) -> str:
+        params = [(k, v) for k, v in self.query_params if k.lower() != "wait"]
+        parts = urlsplit(self.url)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), urlencode(params), ""))
+
     def message_url(self, message_id: str) -> str:
         params = [(k, v) for k, v in self.query_params if k.lower() != "wait"]
         parts = urlsplit(self.url)
@@ -161,6 +166,14 @@ class WebhookPool:
     @property
     def node_count(self) -> int:
         return len(self._nodes)
+
+    @property
+    def nodes(self) -> tuple[WebhookNode, ...]:
+        return tuple(self._nodes)
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        return self._client
 
     async def close(self) -> None:
         if self._owns_client:

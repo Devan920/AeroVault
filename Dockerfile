@@ -13,6 +13,8 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    ENVIRONMENT=production \
+    DEBUG=false \
     HOST=0.0.0.0 \
     PORT=8000 \
     STATIC_DIR=/app/frontend/dist \

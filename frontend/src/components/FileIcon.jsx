@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   File,
   FileArchive,
@@ -22,6 +22,70 @@ export function FolderBadge({ size = "md" }) {
       <Folder
         className={`${iconDims} text-accent fill-accent/15`}
         strokeWidth={1.5}
+      />
+    </div>
+  );
+}
+
+export function FileThumbnailBadge({ file, size = "sm" }) {
+  const [failed, setFailed] = useState(false);
+  const ext = getFileExtension(file?.name || "");
+  const canRenderImg =
+    file?.id &&
+    file?.preview_kind === "image" &&
+    ext !== "svg" &&
+    !failed;
+
+  if (canRenderImg) {
+    const dims =
+      size === "lg"
+        ? "w-12 h-12 rounded-lg"
+        : size === "sm"
+          ? "w-9 h-9 rounded-lg"
+          : "w-10 h-10 rounded-lg";
+    return (
+      <div
+        className={`${dims} bg-canvas border border-hairline overflow-hidden shrink-0 flex items-center justify-center`}
+      >
+        <img
+          src={`/api/files/${file.id}/content`}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <FileIcon
+      previewKind={file?.preview_kind}
+      filename={file?.name || ""}
+      size={size}
+    />
+  );
+}
+
+export function FileGridPreview({ file }) {
+  const [failed, setFailed] = useState(false);
+  const ext = getFileExtension(file?.name || "");
+  if (!file?.id || file.preview_kind !== "image" || ext === "svg" || failed) {
+    return null;
+  }
+
+  return (
+    <div className="w-full aspect-[16/10] rounded-md bg-canvas border border-hairline overflow-hidden">
+      <img
+        src={`/api/files/${file.id}/content`}
+        alt={file.name}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover"
       />
     </div>
   );

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import Folder, utcnow
 from app.schemas import FolderCreate, FolderResponse, FolderUpdate
+from app.services.metadata_backup import sync_app_metadata_backup
 from app.services.storage import (
     check_duplicate_folder_name,
     collect_folder_tree_chunks,
@@ -26,6 +27,7 @@ router = APIRouter(
 @router.post("", response_model=FolderResponse, status_code=status.HTTP_201_CREATED)
 async def create_folder(
     body: FolderCreate,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> FolderResponse:
     await ensure_folder_exists(db, body.parent_id)
@@ -35,6 +37,7 @@ async def create_folder(
     db.add(folder)
     await db.commit()
     await db.refresh(folder)
+    await sync_app_metadata_backup(request.app)
     return folder_to_schema(folder, item_count=0)
 
 
@@ -42,6 +45,7 @@ async def create_folder(
 async def update_folder(
     folder_id: str,
     body: FolderUpdate,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> FolderResponse:
     folder = await get_folder_or_404(db, folder_id)
@@ -78,6 +82,7 @@ async def update_folder(
     folder.updated_at = utcnow()
     await db.commit()
     await db.refresh(folder)
+    await sync_app_metadata_backup(request.app)
 
     counts = await get_folder_item_counts(db, [folder.id])
     return folder_to_schema(folder, item_count=counts.get(folder.id, 0))
@@ -96,4 +101,5 @@ async def delete_folder(
     await db.commit()
 
     schedule_remote_cleanup(request.app.state.webhook_pool, chunks_to_delete)
+    await sync_app_metadata_backup(request.app)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -68,20 +68,18 @@ async def list_drive(
         )
 
     if view == "media":
-        files = (
+        all_ready = (
             await db.scalars(
                 select(FileRecord)
-                .where(
-                    FileRecord.status == "ready",
-                    or_(
-                        FileRecord.mime_type.ilike("image/%"),
-                        FileRecord.mime_type.ilike("video/%"),
-                        FileRecord.mime_type.ilike("audio/%"),
-                    ),
-                )
+                .where(FileRecord.status == "ready")
                 .order_by(_apply_sort(FileRecord, sort_by, sort_order))
             )
         ).all()
+        files = [
+            f
+            for f in all_ready
+            if detect_preview_kind(f.mime_type, f.name) in {"image", "video", "audio"}
+        ]
         path_map = await build_folder_path_map(db)
         return DriveListingResponse(
             current_folder=None,

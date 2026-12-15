@@ -1,4 +1,4 @@
-const CACHE_NAME = "aerovault-shell-v10";
+const CACHE_NAME = "aerovault-shell-v11";
 const SHELL_URLS = [
   "/",
   "/manifest.json",
@@ -48,8 +48,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Always send API and streaming requests directly to the network.
+  // Bypass service worker for binary/range streaming so video/audio seeking works natively.
+  if (url.pathname.startsWith("/api/files/") && url.pathname.endsWith("/content")) {
+    return;
+  }
+
+  // Always fetch API endpoints directly from network with no-store (never serve stale /api/files data).
   if (url.pathname.startsWith("/api/") || url.pathname === "/health") {
+    event.respondWith(fetch(new Request(request, { cache: "no-store" })));
     return;
   }
 

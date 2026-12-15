@@ -14,6 +14,7 @@ from app.config import Settings, get_settings
 from app.database import create_engine_from_url, dispose_db, get_db, init_db
 from app.main import create_app
 from app.models import FileChunk
+from app.services.metadata_backup import MetadataBackupManager
 from app.services.webhook_pool import WebhookPool
 
 
@@ -594,7 +595,8 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         sw_res = await ac.get("/service-worker.js")
         assert sw_res.status_code == 200
         assert "javascript" in sw_res.headers["content-type"].lower()
-        assert "aerovault-shell-v10" in sw_res.text
+        assert "aerovault-shell-v11" in sw_res.text
+        assert 'cache: "no-store"' in sw_res.text
 
         index_res = await ac.get("/")
         assert index_res.status_code == 200
@@ -1052,4 +1054,172 @@ async def test_image_uploads_and_unhealthy_webhook_failover_across_pool(
 
     await pool.close()
     await dispose_db(engine)
+
+
+@pytest.mark.asyncio
+async def test_discord_metadata_backup_and_startup_restore(
+    tmp_path: Path,
+    mock_discord,
+) -> None:
+    """Verify SQLite metadata snapshots back up to Discord and auto-restore onto fresh ephemeral DBs."""
+    webhooks = (
+        "https://discord.com/api/webhooks/wh1/tok1,"
+        "https://discord.com/api/webhooks/wh2/tok2"
+    )
+
+    async def _boot_instance(db_name: str):
+        cfg = Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            DISCORD_WEBHOOKS=webhooks,
+            database_url=f"sqlite+aiosqlite:///{(tmp_path / db_name).as_posix()}",
+            chunk_size_bytes=1024,
+            static_dir="",
+        )
+        eng = create_engine_from_url(cfg.async_database_url)
+        await init_db(eng)
+        sf = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+        pool = WebhookPool(webhook_urls=cfg.webhook_urls, transport=mock_discord.build_transport())
+        backup = MetadataBackupManager(pool=pool)
+        app = create_app(custom_settings=cfg)
+        app.state.settings = cfg
+        app.state.session_factory = sf
+        app.state.webhook_pool = pool
+        app.state.metadata_backup = backup
+
+        async def _override_db():
+            async with sf() as s:
+                yield s
+
+        app.dependency_overrides[get_settings] = lambda: cfg
+        app.dependency_overrides[get_db] = _override_db
+        restore_summary = await backup.restore_if_empty(sf)
+        return app, eng, sf, pool, restore_summary
+
+    # Boot 1: upload nested image and PDF -> automatically snapped to Discord
+    app1, eng1, sf1, pool1, boot1_restore = await _boot_instance("ephemeral_boot1.db")
+    assert boot1_restore["restored"] is False
+    jpg_bytes = b"\xff\xd8\xff\xe0" + b"img-persist-" * 50
+    pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app1), base_url="http://testserver"
+    ) as ac1:
+        docs_res = await ac1.post("/api/folders", json={"name": "Docs"})
+        assert docs_res.status_code == 201
+        docs_id = docs_res.json()["id"]
+
+        work_res = await ac1.post("/api/folders", json={"name": "Work", "parent_id": docs_id})
+        assert work_res.status_code == 201
+        work_id = work_res.json()["id"]
+
+        up_jpg = await ac1.post(
+            "/api/files/upload",
+            data={"folder_id": work_id},
+            files={"file": ("photo.jpg", jpg_bytes, "image/jpeg")},
+        )
+        assert up_jpg.status_code == 201
+        jpg_id = up_jpg.json()["id"]
+
+        up_pdf = await ac1.post(
+            "/api/files/upload",
+            files={"file": ("spec.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert up_pdf.status_code == 201
+        pdf_id = up_pdf.json()["id"]
+
+    assert "|" in mock_discord.webhook_names.get("wh1", "")
+    await pool1.close()
+    await dispose_db(eng1)
+
+    # Boot 2: brand new empty SQLite DB simulates ephemeral container restart
+    app2, eng2, _sf2, pool2, boot2_restore = await _boot_instance("ephemeral_boot2.db")
+    assert boot2_restore["restored"] is True
+    assert boot2_restore["restored_folders"] == 2
+    assert boot2_restore["restored_files"] == 2
+    assert boot2_restore["restored_chunks"] == 2
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app2), base_url="http://testserver"
+    ) as ac2:
+        root_res = await ac2.get("/api/drive")
+        assert root_res.status_code == 200
+        assert [f["name"] for f in root_res.json()["folders"]] == ["Docs"]
+        assert [f["name"] for f in root_res.json()["files"]] == ["spec.pdf"]
+
+        work_drive = await ac2.get(f"/api/drive?folder_id={work_id}")
+        assert work_drive.status_code == 200
+        assert [f["name"] for f in work_drive.json()["files"]] == ["photo.jpg"]
+
+        assert (await ac2.get(f"/api/files/{jpg_id}/content")).content == jpg_bytes
+        assert (await ac2.get(f"/api/files/{pdf_id}/content")).content == pdf_bytes
+
+        # Delete spec.pdf -> updated snapshot must persist deletion across next restart
+        del_res = await ac2.delete(f"/api/files/{pdf_id}")
+        assert del_res.status_code == 204
+
+    await pool2.close()
+    await dispose_db(eng2)
+
+    # Boot 3: fresh DB must restore only surviving file + folders
+    app3, eng3, _sf3, pool3, boot3_restore = await _boot_instance("ephemeral_boot3.db")
+    assert boot3_restore["restored"] is True
+    assert boot3_restore["restored_files"] == 1
+    assert boot3_restore["restored_folders"] == 2
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app3), base_url="http://testserver"
+    ) as ac3:
+        root3 = await ac3.get("/api/drive")
+        assert root3.json()["files"] == []
+        media3 = await ac3.get("/api/drive?view=media")
+        assert [f["name"] for f in media3.json()["files"]] == ["photo.jpg"]
+
+    await pool3.close()
+    await dispose_db(eng3)
+
+
+@pytest.mark.asyncio
+async def test_postgres_url_normalization_and_production_mode(tmp_path: Path, caplog) -> None:
+    """Verify DATABASE_URL normalization, disabled production docs, and no-store API headers."""
+    pg_settings = Settings(
+        ENVIRONMENT="production",
+        DEBUG=False,
+        DATABASE_URL="postgres://user:pass@db.neon.tech:5432/neondb?sslmode=require",
+    )
+    assert pg_settings.is_external_database is True
+    assert pg_settings.async_database_url.startswith("postgresql+asyncpg://")
+
+    prod_settings = Settings(
+        ENVIRONMENT="production",
+        DEBUG=False,
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'prod.db').as_posix()}",
+        metadata_backup_enabled=False,
+        static_dir="",
+    )
+    prod_app = create_app(custom_settings=prod_settings)
+    assert prod_app.debug is False
+    assert prod_app.docs_url is None
+    assert prod_app.redoc_url is None
+    assert prod_app.openapi_url is None
+
+    with caplog.at_level("INFO"):
+        async with prod_app.router.lifespan_context(prod_app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=prod_app), base_url="http://testserver"
+            ) as ac:
+                drive_res = await ac.get("/api/drive")
+                assert drive_res.status_code == 200
+                assert "no-store" in drive_res.headers.get("cache-control", "")
+
+                ver_res = await ac.get("/api/version")
+                assert ver_res.status_code == 200
+                assert "no-store" in ver_res.headers.get("cache-control", "")
+
+                docs_res = await ac.get("/docs")
+                assert docs_res.status_code == 404
+
+    assert any("startup_persistence" in rec.message and "loaded_files=0" in rec.message for rec in caplog.records)
+
 

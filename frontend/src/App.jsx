@@ -63,11 +63,17 @@ export default function App() {
   const [pendingWebUpdate, setPendingWebUpdate] = useState(false);
   const [apkUpdateInfo, setApkUpdateInfo] = useState(null);
 
+  const [menuCloseSignal, setMenuCloseSignal] = useState(0);
+  const [actionMenuOpen, setActionMenuOpen] = useState(false);
+
   const dragCounterRef = useRef(0);
   const fileInputRef = useRef(null);
   const uploadControllersRef = useRef(new Map());
   const pendingUploadQueueRef = useRef([]);
   const activeFileUploadsRef = useRef(0);
+  const driveLoadSeqRef = useRef(0);
+  const currentViewRef = useRef({ activeView: "browse", currentFolderId: null, isSearching: false });
+  const backHandlerRef = useRef(null);
 
   const handleSplashComplete = useCallback(() => {
     try {
@@ -128,13 +134,20 @@ export default function App() {
 
   const isSearching = Boolean(searchQuery.trim()) || searchCategory !== "all";
 
-  const loadDriveData = useCallback(async () => {
+  useEffect(() => {
+    currentViewRef.current = { activeView, currentFolderId, isSearching };
+  }, [activeView, currentFolderId, isSearching]);
+
+  const loadDriveData = useCallback(async ({ silent = false } = {}) => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       setConnectionIssue("offline");
       return;
     }
 
-    setLoadingDrive(true);
+    const requestSeq = ++driveLoadSeqRef.current;
+    if (!silent) {
+      setLoadingDrive(true);
+    }
     const slowTimer = setTimeout(() => {
       if (typeof navigator === "undefined" || navigator.onLine !== false) {
         setConnectionIssue((prev) => (prev === "offline" ? prev : "waking"));
@@ -144,6 +157,7 @@ export default function App() {
     try {
       if (isSearching) {
         const res = await api.searchDrive(searchQuery.trim(), searchCategory);
+        if (requestSeq !== driveLoadSeqRef.current) return;
         setFolders(res.folders);
         setFiles(res.files);
       } else {
@@ -153,12 +167,14 @@ export default function App() {
           sortBy,
           sortOrder,
         });
+        if (requestSeq !== driveLoadSeqRef.current) return;
         setBreadcrumbs(res.breadcrumbs);
         setFolders(res.folders);
         setFiles(res.files);
       }
       setConnectionIssue(null);
     } catch (err) {
+      if (requestSeq !== driveLoadSeqRef.current) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         setConnectionIssue("offline");
       } else if (!err?.status || err.status >= 502) {
@@ -168,7 +184,9 @@ export default function App() {
       }
     } finally {
       clearTimeout(slowTimer);
-      setLoadingDrive(false);
+      if (requestSeq === driveLoadSeqRef.current) {
+        setLoadingDrive(false);
+      }
     }
   }, [
     isSearching,
@@ -184,7 +202,7 @@ export default function App() {
   useEffect(() => {
     const handleOnline = () => {
       setConnectionIssue(null);
-      loadDriveData();
+      loadDriveData({ silent: true });
       loadStats();
     };
     const handleOffline = () => {
@@ -208,12 +226,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!pendingWebUpdate || hasActiveUploads) return;
+    if (!pendingWebUpdate || hasActiveUploads || previewFile) return;
     const timer = setTimeout(() => {
       triggerSafeReload();
     }, 1200);
     return () => clearTimeout(timer);
-  }, [pendingWebUpdate, hasActiveUploads]);
+  }, [pendingWebUpdate, hasActiveUploads, previewFile]);
 
   useEffect(() => {
     const delay = isSearching ? 220 : 0;
@@ -249,7 +267,7 @@ export default function App() {
     await api.createFolder(name, targetParent);
     triggerHapticNotification("success");
     showToast(`Created "${name}"`);
-    await Promise.all([loadDriveData(), loadStats()]);
+    await Promise.all([loadDriveData({ silent: true }), loadStats()]);
   };
 
   const handleRenameItem = async (kind, id, newName) => {
@@ -259,7 +277,7 @@ export default function App() {
       await api.updateFile(id, { name: newName });
     }
     showToast(`Renamed to "${newName}"`);
-    await loadDriveData();
+    await loadDriveData({ silent: true });
   };
 
   const handleMoveItem = async (kind, id, destinationFolderId) => {
@@ -269,7 +287,7 @@ export default function App() {
       await api.updateFile(id, { folder_id: destinationFolderId });
     }
     showToast("Moved");
-    await loadDriveData();
+    await loadDriveData({ silent: true });
   };
 
   const handleDeleteItem = async (kind, id) => {
@@ -280,7 +298,7 @@ export default function App() {
     }
     triggerHapticNotification("success");
     showToast(`${kind === "folder" ? "Folder" : "File"} deleted`);
-    await Promise.all([loadDriveData(), loadStats()]);
+    await Promise.all([loadDriveData({ silent: true }), loadStats()]);
   };
 
   const handleDownloadFile = (file) => {
@@ -295,7 +313,7 @@ export default function App() {
   const pumpUploadQueue = useCallback(() => {
     const runUploadJob = async (job) => {
       try {
-        await uploadFile(job.file, job.targetFolderId, {
+        const uploadedFile = await uploadFile(job.file, job.targetFolderId, {
           signal: job.controller.signal,
           onProgress: (progress) => {
             setUploads((prev) =>
@@ -327,8 +345,25 @@ export default function App() {
               : u
           )
         );
-        loadDriveData();
-        loadStats();
+
+        const viewNow = currentViewRef.current;
+        if (uploadedFile && uploadedFile.id) {
+          const belongsInCurrentView =
+            (!viewNow.isSearching &&
+              viewNow.activeView === "browse" &&
+              (uploadedFile.folder_id ?? null) === (viewNow.currentFolderId ?? null)) ||
+            viewNow.activeView === "recent" ||
+            (viewNow.activeView === "media" &&
+              ["image", "video", "audio"].includes(uploadedFile.preview_kind));
+          if (belongsInCurrentView) {
+            setFiles((prev) => {
+              const withoutDup = prev.filter((item) => item.id !== uploadedFile.id);
+              return [uploadedFile, ...withoutDup];
+            });
+          }
+        }
+
+        await Promise.all([loadDriveData({ silent: true }), loadStats()]);
       } catch (err) {
         const isAbort = err?.name === "AbortError";
         const readableError = isAbort
@@ -336,9 +371,11 @@ export default function App() {
           : formatErrorMessage(err, "Upload failed");
         if (!isAbort) {
           triggerHapticNotification("error");
-          console.error(
-            `[AeroVault Upload Queue Error] file=${job.file?.name || "untitled"} status=${err?.status ?? "unknown"} message=${readableError}`
-          );
+          if (import.meta.env?.DEV) {
+            console.error(
+              `[AeroVault Upload Queue Error] file=${job.file?.name || "untitled"} status=${err?.status ?? "unknown"} message=${readableError}`
+            );
+          }
           showToast(`${job.file?.name || "Upload"}: ${readableError}`, "error");
         }
         setUploads((prev) =>
@@ -471,6 +508,139 @@ export default function App() {
     activeView === "browse" && breadcrumbs.length > 1 && !isSearching;
   const parentFolderCrumb =
     breadcrumbs.length > 1 ? breadcrumbs[breadcrumbs.length - 2] : null;
+
+  backHandlerRef.current = () => {
+    if (apkUpdateInfo) {
+      setApkUpdateInfo(null);
+      return true;
+    }
+    if (deleteTarget) {
+      setDeleteTarget(null);
+      return true;
+    }
+    if (moveTarget) {
+      setMoveTarget(null);
+      return true;
+    }
+    if (renameTarget) {
+      setRenameTarget(null);
+      return true;
+    }
+    if (newFolderOpen) {
+      setNewFolderOpen(false);
+      return true;
+    }
+    if (storageModalOpen) {
+      setStorageModalOpen(false);
+      return true;
+    }
+    if (actionMenuOpen) {
+      setMenuCloseSignal((n) => n + 1);
+      return true;
+    }
+    if (previewFile) {
+      setPreviewFile(null);
+      return true;
+    }
+    if (isSearching) {
+      setSearchQuery("");
+      setSearchCategory("all");
+      return true;
+    }
+    if (activeView === "browse" && currentFolderId !== null) {
+      handleNavigateFolder(parentFolderCrumb?.id ?? null);
+      return true;
+    }
+    if (activeView !== "browse") {
+      handleSelectView("browse");
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    const appPlugin = typeof window !== "undefined" ? window.Capacitor?.Plugins?.App : null;
+    if (!appPlugin?.addListener) return undefined;
+
+    let backHandle = null;
+    let stateHandle = null;
+    let disposed = false;
+
+    Promise.resolve(
+      appPlugin.addListener("backButton", () => {
+        const handled = backHandlerRef.current?.();
+        if (!handled) {
+          appPlugin.minimizeApp?.()?.catch?.(() => {});
+        }
+      })
+    )
+      .then((handle) => {
+        if (disposed) {
+          handle?.remove?.();
+        } else {
+          backHandle = handle;
+        }
+      })
+      .catch(() => {});
+
+    Promise.resolve(
+      appPlugin.addListener("appStateChange", ({ isActive }) => {
+        if (isActive) {
+          loadDriveData({ silent: true });
+          loadStats();
+        }
+      })
+    )
+      .then((handle) => {
+        if (disposed) {
+          handle?.remove?.();
+        } else {
+          stateHandle = handle;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      backHandle?.remove?.();
+      stateHandle?.remove?.();
+    };
+  }, [loadDriveData, loadStats]);
+
+  const inSubLayer = Boolean(
+    apkUpdateInfo ||
+      deleteTarget ||
+      moveTarget ||
+      renameTarget ||
+      newFolderOpen ||
+      storageModalOpen ||
+      actionMenuOpen ||
+      previewFile ||
+      isSearching ||
+      (activeView === "browse" && currentFolderId !== null) ||
+      activeView !== "browse"
+  );
+  const hasPushedHistoryRef = useRef(false);
+
+  useEffect(() => {
+    const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
+    if (isNative || typeof window === "undefined") return;
+    if (inSubLayer && !hasPushedHistoryRef.current) {
+      window.history.pushState({ aerovaultLayer: true }, "");
+      hasPushedHistoryRef.current = true;
+    }
+  }, [inSubLayer]);
+
+  useEffect(() => {
+    const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
+    if (isNative || typeof window === "undefined") return;
+    const handlePopState = () => {
+      hasPushedHistoryRef.current = false;
+      backHandlerRef.current?.();
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const mobileTitle = isSearching
     ? "Search"
@@ -616,6 +786,8 @@ export default function App() {
                   onMove={(kind, item) => setMoveTarget({ kind, item })}
                   onDelete={(kind, item) => setDeleteTarget({ kind, item })}
                   onTriggerUpload={() => fileInputRef.current?.click()}
+                  closeMenuSignal={menuCloseSignal}
+                  onActionMenuOpenChange={setActionMenuOpen}
                 />
               </div>
             </main>

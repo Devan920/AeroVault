@@ -31,7 +31,9 @@ def _prepare_sqlite_directory(database_url: str) -> None:
 
 def create_engine_from_url(database_url: str) -> AsyncEngine:
     _prepare_sqlite_directory(database_url)
-    is_sqlite = make_url(database_url).get_backend_name() == "sqlite"
+    sa_url = make_url(database_url)
+    backend_name = sa_url.get_backend_name()
+    is_sqlite = backend_name == "sqlite"
 
     engine_kwargs: dict = {
         "echo": False,
@@ -39,6 +41,16 @@ def create_engine_from_url(database_url: str) -> AsyncEngine:
     }
     if is_sqlite:
         engine_kwargs["connect_args"] = {"check_same_thread": False}
+    elif backend_name == "postgresql":
+        query = dict(sa_url.query)
+        sslmode = str(query.get("sslmode", "")).strip().lower()
+        connect_args: dict = {}
+        if sslmode in {"require", "verify-ca", "verify-full", "prefer"}:
+            connect_args["ssl"] = "require"
+        if connect_args:
+            engine_kwargs["connect_args"] = connect_args
+        clean_url = sa_url.difference_update_query(["sslmode", "channel_binding"])
+        database_url = clean_url.render_as_string(hide_password=False)
 
     engine = create_async_engine(database_url, **engine_kwargs)
 

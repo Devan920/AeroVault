@@ -9,7 +9,11 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import FileIcon, { FolderBadge } from "./FileIcon";
+import FileIcon, {
+  FileGridPreview,
+  FileThumbnailBadge,
+  FolderBadge,
+} from "./FileIcon";
 import { formatBytes, formatDate, getReadableType } from "../utils/format";
 import { triggerHaptic } from "../utils/haptics";
 
@@ -172,8 +176,20 @@ export default function FileBrowser({
   onMove,
   onDelete,
   onTriggerUpload,
+  closeMenuSignal = 0,
+  onActionMenuOpenChange,
 }) {
   const [actionMenu, setActionMenu] = useState(null);
+
+  useEffect(() => {
+    onActionMenuOpenChange?.(Boolean(actionMenu));
+  }, [actionMenu, onActionMenuOpenChange]);
+
+  useEffect(() => {
+    if (closeMenuSignal > 0) {
+      setActionMenu(null);
+    }
+  }, [closeMenuSignal]);
 
   const openMenuAt = (e, kind, item) => {
     e.preventDefault();
@@ -362,11 +378,7 @@ export default function FileBrowser({
                 className="av-pressable group flex md:grid md:grid-cols-[minmax(0,1fr)_140px_100px_110px_88px] items-center justify-between gap-2.5 px-3 md:px-3.5 py-2 min-h-[56px] hover:bg-surfaceHover cursor-pointer w-full max-w-full"
               >
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <FileIcon
-                    previewKind={file.preview_kind}
-                    filename={file.name}
-                    size="sm"
-                  />
+                  <FileThumbnailBadge file={file} size="sm" />
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-medium text-ink truncate">
                       {file.name}
@@ -496,11 +508,7 @@ export default function FileBrowser({
                   className="av-pressable group bg-surface hover:bg-surfaceHover border border-hairline rounded-lg p-3 flex flex-col justify-between gap-3 cursor-pointer min-w-0"
                 >
                   <div className="flex items-start justify-between gap-1 min-w-0">
-                    <FileIcon
-                      previewKind={file.preview_kind}
-                      filename={file.name}
-                      size="sm"
-                    />
+                    <FileThumbnailBadge file={file} size="sm" />
                     <button
                       type="button"
                       onClick={(e) => openMenuFromButton(e, "file", file)}
@@ -510,6 +518,8 @@ export default function FileBrowser({
                       <MoreVertical className="w-4 h-4" strokeWidth={1.5} />
                     </button>
                   </div>
+
+                  <FileGridPreview file={file} />
 
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-ink truncate" title={file.name}>

@@ -35,6 +35,7 @@ from app.schemas import (
     UploadInitResponse,
     sanitize_item_name,
 )
+from app.services.metadata_backup import sync_app_metadata_backup
 from app.services.storage import (
     ensure_folder_exists,
     file_to_schema,
@@ -321,6 +322,7 @@ async def upload_file_chunk(
 @router.post("/uploads/{upload_id}/complete", response_model=FileResponse)
 async def complete_chunked_upload(
     upload_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> FileResponse:
     try:
@@ -388,6 +390,8 @@ async def complete_chunked_upload(
             record.total_chunks,
         )
 
+        await sync_app_metadata_backup(request.app)
+
         response_model = file_to_schema(record)
         logger.info(
             "returning_200 upload_id=%s filename=%s size=%d",
@@ -429,6 +433,7 @@ async def cancel_chunked_upload(
     await db.delete(record)
     await db.commit()
     schedule_remote_cleanup(request.app.state.webhook_pool, targets)
+    await sync_app_metadata_backup(request.app)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -584,6 +589,7 @@ async def upload_single_file(
             record.total_chunks,
             record.size,
         )
+        await sync_app_metadata_backup(request.app)
         response_model = file_to_schema(record)
         logger.info(
             "returning_200 upload_id=%s mode=single_request filename=%s size=%d",
@@ -655,6 +661,7 @@ async def get_file_metadata(
 async def update_file(
     file_id: str,
     body: FileUpdate,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> FileResponse:
     record = await get_file_or_404(db, file_id)
@@ -669,6 +676,7 @@ async def update_file(
     record.updated_at = utcnow()
     await db.commit()
     await db.refresh(record)
+    await sync_app_metadata_backup(request.app)
     return file_to_schema(record)
 
 
@@ -692,6 +700,7 @@ async def delete_file(
     await db.delete(record)
     await db.commit()
     schedule_remote_cleanup(request.app.state.webhook_pool, targets)
+    await sync_app_metadata_backup(request.app)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

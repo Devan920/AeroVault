@@ -103,7 +103,10 @@ function buildHeaders(extra = {}) {
   };
 }
 
+const IS_DEV = Boolean(import.meta.env?.DEV);
+
 function logApiError(tag, { method = "GET", path, status, parsed, rawText }) {
+  if (!IS_DEV) return;
   let bodySummary = "";
   if (parsed !== null && parsed !== undefined) {
     try {
@@ -149,6 +152,7 @@ async function apiRequest(path, options = {}) {
   try {
     response = await fetch(path, {
       credentials: "include",
+      cache: "no-store",
       ...fetchOptions,
       headers,
       signal: controller.signal,
@@ -248,6 +252,7 @@ export const api = {
   fetchTextPreview: async (fileId) => {
     const response = await fetch(`/api/files/${fileId}/content`, {
       credentials: "include",
+      cache: "no-store",
       headers: buildHeaders(),
     });
     if (!response.ok) {
@@ -271,9 +276,10 @@ export const api = {
     return response.text();
   },
 
-  fetchPdfBlobUrl: async (fileId) => {
+  fetchPdfBytes: async (fileId) => {
     const response = await fetch(`/api/files/${fileId}/content`, {
       credentials: "include",
+      cache: "no-store",
       headers: buildHeaders(),
     });
     if (!response.ok) {
@@ -294,8 +300,8 @@ export const api = {
         )
       );
     }
-    const blob = await response.blob();
-    return URL.createObjectURL(blob);
+    const buf = await response.arrayBuffer();
+    return new Uint8Array(buf);
   },
 };
 
@@ -359,9 +365,6 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
           }
         } else {
           const responseSnippet = String(xhr.responseText || "").slice(0, 600);
-          console.error(
-            `[AeroVault Upload Chunk Failed] path=${partPath} xhr.status=${xhr.status} xhr.responseText=${responseSnippet}`
-          );
           const { parsed, text } = parseErrorPayload(xhr.responseText || "");
           logApiError("[AeroVault Upload Chunk Error]", {
             method: "PUT",
@@ -385,9 +388,13 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
       };
 
       xhr.onerror = () => {
-        console.error(
-          `[AeroVault Upload Chunk Network Error] path=${partPath} xhr.status=${xhr.status || 0} xhr.responseText=${String(xhr.responseText || "").slice(0, 300)}`
-        );
+        logApiError("[AeroVault Upload Chunk Network Error]", {
+          method: "PUT",
+          path: partPath,
+          status: xhr.status || 0,
+          parsed: null,
+          rawText: String(xhr.responseText || ""),
+        });
         const err = new Error("Network connection dropped during upload (status 0)");
         err.status = xhr.status || 0;
         err.responseText = String(xhr.responseText || "");
@@ -570,9 +577,11 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
 
     return completedFile;
   } catch (err) {
-    console.error(
-      `[AeroVault Upload Failed] file=${file?.name || "untitled"} size=${file?.size ?? 0} percent=${lastReportedPercent}% status=${err?.status ?? "unknown"} detail=${extractErrorDetail(err?.detail ?? err?.message)} responseText=${String(err?.responseText || "").slice(0, 300)}`
-    );
+    if (IS_DEV) {
+      console.error(
+        `[AeroVault Upload Failed] file=${file?.name || "untitled"} size=${file?.size ?? 0} percent=${lastReportedPercent}% status=${err?.status ?? "unknown"} detail=${extractErrorDetail(err?.detail ?? err?.message)} responseText=${String(err?.responseText || "").slice(0, 300)}`
+      );
+    }
     try {
       await apiRequest(`/api/files/uploads/${uploadId}`, {
         method: "DELETE",
