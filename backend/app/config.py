@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "sqlite+aiosqlite:///./data/drive.db"
-    chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB
+    chunk_size_bytes: int = 8 * 1024 * 1024  # 8 MiB max
     max_upload_file_bytes: int = Field(
         default=5 * 1024 * 1024 * 1024,  # 5 GiB
         validation_alias=AliasChoices("MAX_UPLOAD_FILE_BYTES"),
@@ -91,7 +91,7 @@ class Settings(BaseSettings):
         ),
         validation_alias=AliasChoices("ALLOWED_ORIGINS", "CORS_ORIGINS"),
     )
-    discord_request_timeout: float = 120.0
+    discord_request_timeout: float = 60.0
 
     @property
     def is_production(self) -> bool:

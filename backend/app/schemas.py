@@ -145,6 +145,7 @@ class UploadInitResponse(BaseModel):
     chunk_size: int
     total_chunks: int
     status: str
+    concurrency: int = 1
 
 
 class ChunkUploadResponse(BaseModel):

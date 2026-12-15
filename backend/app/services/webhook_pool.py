@@ -96,7 +96,7 @@ class WebhookPool:
     def __init__(
         self,
         webhook_urls: list[str],
-        request_timeout: float = 120.0,
+        request_timeout: float = 60.0,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         client: Optional[httpx.AsyncClient] = None,
         max_concurrent_uploads: int = 8,
@@ -124,11 +124,16 @@ class WebhookPool:
         self._upload_semaphore = asyncio.Semaphore(effective_concurrency)
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
-            timeout=httpx.Timeout(request_timeout, connect=20.0),
+            timeout=httpx.Timeout(
+                connect=15.0,
+                read=request_timeout,
+                write=request_timeout,
+                pool=30.0,
+            ),
             follow_redirects=True,
             limits=httpx.Limits(
-                max_connections=100,
-                max_keepalive_connections=40,
+                max_connections=32 if len(self._nodes) <= 1 else 100,
+                max_keepalive_connections=10 if len(self._nodes) <= 1 else 40,
                 keepalive_expiry=60.0,
             ),
             transport=transport,
@@ -192,7 +197,7 @@ class WebhookPool:
                 self._cursor = (earliest_idx + 1) % count
 
         if wait_seconds > 0:
-            await asyncio.sleep(min(wait_seconds, 15.0))
+            await asyncio.sleep(min(wait_seconds, 10.0))
         return selected
 
     @staticmethod
@@ -231,14 +236,14 @@ class WebhookPool:
         self,
         data: bytes,
         chunk_filename: str,
-        max_attempts: Optional[int] = None,
+        max_retries: int = 4,
     ) -> UploadedChunkResult:
         if not self._nodes:
             raise WebhookConfigurationError(
                 "No storage webhook endpoints configured. Set DISCORD_WEBHOOKS in .env."
             )
 
-        attempts = max_attempts if max_attempts is not None else (10 if len(self._nodes) == 1 else 6)
+        attempts = max(1, max_retries + 1)
         digest = hashlib.sha256(data).hexdigest()
         last_error: Optional[Exception] = None
 
@@ -254,19 +259,20 @@ class WebhookPool:
                 except httpx.RequestError as exc:
                     last_error = exc
                     logger.warning(
-                        "Chunk upload network error on node %d attempt %d/%d: %s",
+                        "Chunk upload error (%s) on node %d attempt %d/%d",
+                        type(exc).__name__,
                         node.index,
                         attempt + 1,
                         attempts,
-                        type(exc).__name__,
                     )
-                    await asyncio.sleep(
-                        min(0.35 * (2**attempt) + random.uniform(0.0, 0.2), 5.0)
-                    )
+                    if attempt < attempts - 1:
+                        await asyncio.sleep(
+                            min(0.5 * (2**attempt) + random.uniform(0.0, 0.15), 10.0)
+                        )
                     continue
 
                 if response.status_code == 429:
-                    retry_after = self._extract_retry_after(response)
+                    retry_after = min(self._extract_retry_after(response), 10.0)
                     await self._mark_cooldown(node, retry_after)
                     last_error = UpstreamStorageError("Rate limited while storing file chunk")
                     logger.warning(
@@ -276,11 +282,6 @@ class WebhookPool:
                         attempts,
                         retry_after,
                     )
-                    jitter = random.uniform(0.02, 0.12)
-                    if len(self._nodes) == 1:
-                        await asyncio.sleep(min(retry_after, 15.0) + jitter)
-                    else:
-                        await asyncio.sleep(jitter)
                     continue
 
                 if response.status_code >= 500:
@@ -294,9 +295,10 @@ class WebhookPool:
                         attempt + 1,
                         attempts,
                     )
-                    await asyncio.sleep(
-                        min(0.35 * (2**attempt) + random.uniform(0.0, 0.2), 5.0)
-                    )
+                    if attempt < attempts - 1:
+                        await asyncio.sleep(
+                            min(0.5 * (2**attempt) + random.uniform(0.0, 0.15), 10.0)
+                        )
                     continue
 
                 if response.status_code not in (200, 201):

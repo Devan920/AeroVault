@@ -1,4 +1,4 @@
-const CACHE_NAME = "aerovault-shell-v8";
+const CACHE_NAME = "aerovault-shell-v9";
 const SHELL_URLS = [
   "/",
   "/manifest.json",
@@ -38,11 +38,11 @@ self.addEventListener("message", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  const { request } = event;
-  if (request.method !== "GET") {
+  if (event.request.method !== "GET") {
     return;
   }
 
+  const request = event.request;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) {
     return;

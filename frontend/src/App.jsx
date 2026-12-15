@@ -21,7 +21,7 @@ import UploadQueue from "./components/UploadQueue";
 import { setupAutoUpdater, triggerSafeReload } from "./utils/updater";
 
 const SPLASH_SESSION_KEY = "aerovault_splash_shown";
-const MAX_CONCURRENT_FILES = 2;
+const MAX_CONCURRENT_FILES = 1;
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(() => {
@@ -293,6 +293,74 @@ export default function App() {
   };
 
   const pumpUploadQueue = useCallback(() => {
+    const runUploadJob = async (job) => {
+      try {
+        await uploadFile(job.file, job.targetFolderId, {
+          signal: job.controller.signal,
+          onProgress: (progress) => {
+            setUploads((prev) =>
+              prev.map((u) =>
+                u.id === job.entryId
+                  ? {
+                      ...u,
+                      percent: progress.percent,
+                      speedBytesPerSec: progress.speedBytesPerSec,
+                      etaSeconds: progress.etaSeconds,
+                    }
+                  : u
+              )
+            );
+          },
+        });
+
+        triggerHapticNotification("success");
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.id === job.entryId
+              ? {
+                  ...u,
+                  status: "done",
+                  percent: 100,
+                  speedBytesPerSec: 0,
+                  etaSeconds: 0,
+                }
+              : u
+          )
+        );
+        loadDriveData();
+        loadStats();
+      } catch (err) {
+        const isAbort = err?.name === "AbortError";
+        const readableError = isAbort
+          ? null
+          : formatErrorMessage(err, "Upload failed");
+        if (!isAbort) {
+          triggerHapticNotification("error");
+          console.error(
+            `[AeroVault Upload Queue Error] file=${job.file?.name || "untitled"} status=${err?.status ?? "unknown"} message=${readableError}`
+          );
+          showToast(`${job.file?.name || "Upload"}: ${readableError}`, "error");
+        }
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.id === job.entryId
+              ? {
+                  ...u,
+                  status: isAbort ? "cancelled" : "error",
+                  speedBytesPerSec: 0,
+                  etaSeconds: 0,
+                  error: readableError,
+                }
+              : u
+          )
+        );
+      } finally {
+        uploadControllersRef.current.delete(job.entryId);
+        activeFileUploadsRef.current = Math.max(0, activeFileUploadsRef.current - 1);
+        pumpUploadQueue();
+      }
+    };
+
     while (
       activeFileUploadsRef.current < MAX_CONCURRENT_FILES &&
       pendingUploadQueueRef.current.length > 0
@@ -301,72 +369,7 @@ export default function App() {
       if (!job || job.controller.signal.aborted) continue;
 
       activeFileUploadsRef.current += 1;
-      uploadFile(job.file, job.targetFolderId, {
-        signal: job.controller.signal,
-        onProgress: (progress) => {
-          setUploads((prev) =>
-            prev.map((u) =>
-              u.id === job.entryId
-                ? {
-                    ...u,
-                    percent: progress.percent,
-                    speedBytesPerSec: progress.speedBytesPerSec,
-                    etaSeconds: progress.etaSeconds,
-                  }
-                : u
-            )
-          );
-        },
-      })
-        .then(() => {
-          triggerHapticNotification("success");
-          setUploads((prev) =>
-            prev.map((u) =>
-              u.id === job.entryId
-                ? {
-                    ...u,
-                    status: "done",
-                    percent: 100,
-                    speedBytesPerSec: 0,
-                    etaSeconds: 0,
-                  }
-                : u
-            )
-          );
-          loadDriveData();
-          loadStats();
-        })
-        .catch((err) => {
-          const isAbort = err?.name === "AbortError";
-          const readableError = isAbort
-            ? null
-            : formatErrorMessage(err, "Upload failed");
-          if (!isAbort) {
-            triggerHapticNotification("error");
-            console.error(
-              `[AeroVault Upload Queue Error] file=${job.file?.name || "untitled"} status=${err?.status ?? "unknown"} message=${readableError}`
-            );
-            showToast(`${job.file?.name || "Upload"}: ${readableError}`, "error");
-          }
-          setUploads((prev) =>
-            prev.map((u) =>
-              u.id === job.entryId
-                ? {
-                    ...u,
-                    status: isAbort ? "cancelled" : "error",
-                    speedBytesPerSec: 0,
-                    etaSeconds: 0,
-                    error: readableError,
-                  }
-                : u
-            )
-          );
-        })
-        .finally(() => {
-          uploadControllersRef.current.delete(job.entryId);
-          activeFileUploadsRef.current = Math.max(0, activeFileUploadsRef.current - 1);
-          pumpUploadQueue();
-        });
+      void runUploadJob(job);
     }
   }, [loadDriveData, loadStats, showToast]);
 

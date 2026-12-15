@@ -1,5 +1,8 @@
 const PART_CONCURRENCY = 4;
 const PART_MAX_RETRIES = 2;
+const API_TIMEOUT_MS = 45000;
+const CHUNK_UPLOAD_TIMEOUT_MS = 90000;
+const CLEANUP_TIMEOUT_MS = 8000;
 
 const DEFAULT_HEADERS = {
   "X-Requested-With": "XMLHttpRequest",
@@ -106,16 +109,57 @@ function logApiError(tag, { method = "GET", path, status, parsed, rawText }) {
 }
 
 async function apiRequest(path, options = {}) {
-  const headers = buildHeaders(options.headers || {});
-  if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
+  const { timeoutMs = API_TIMEOUT_MS, signal: callerSignal, ...fetchOptions } = options;
+  const headers = buildHeaders(fetchOptions.headers || {});
+  if (fetchOptions.body && !(fetchOptions.body instanceof FormData) && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
 
-  const response = await fetch(path, {
-    credentials: "include",
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  let timerId = null;
+
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      throw new DOMException("Request cancelled", "AbortError");
+    }
+    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+
+  if (timeoutMs > 0) {
+    timerId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  let response;
+  try {
+    response = await fetch(path, {
+      credentials: "include",
+      ...fetchOptions,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      logApiError("[AeroVault API Timeout]", {
+        method: fetchOptions.method || "GET",
+        path,
+        status: 408,
+        parsed: null,
+        rawText: `Timed out after ${Math.round(timeoutMs / 1000)}s`,
+      });
+      const timeoutErr = new Error("Server took too long to respond. Please try again.");
+      timeoutErr.status = 408;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+  }
 
   if (response.status === 204) {
     return null;
@@ -126,7 +170,7 @@ async function apiRequest(path, options = {}) {
 
   if (!response.ok) {
     logApiError("[AeroVault API Error]", {
-      method: options.method || "GET",
+      method: fetchOptions.method || "GET",
       path,
       status: response.status,
       parsed,
@@ -252,72 +296,113 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
     }
 
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `/api/files/uploads/${uploadId}/chunks/${partIndex}`, true);
-    xhr.withCredentials = true;
-    xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    let settled = false;
+    const partPath = `/api/files/uploads/${uploadId}/chunks/${partIndex}`;
 
-    const onAbort = () => {
-      xhr.abort();
-      reject(new DOMException("Upload cancelled", "AbortError"));
-    };
-
-    if (signal) {
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onPartProgress) {
-        onPartProgress(event.loaded, event.total);
-      }
-    };
-
-    xhr.onload = () => {
+    const cleanup = () => {
       if (signal) signal.removeEventListener("abort", onAbort);
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText));
-        } catch {
-          resolve({});
-        }
-      } else {
-        const { parsed, text } = parseErrorPayload(xhr.responseText || "");
-        logApiError("[AeroVault Upload Chunk Error]", {
-          method: "PUT",
-          path: `/api/files/uploads/${uploadId}/chunks/${partIndex}`,
-          status: xhr.status,
-          parsed,
-          rawText: xhr.responseText || "",
-        });
-        const rawDetail = parsed?.detail ?? parsed?.message ?? parsed?.error ?? parsed ?? text;
-        const message = sanitizeErrorMessage(
-          rawDetail,
-          xhr.status,
-          `Upload failed (${xhr.status})`
-        );
-        const err = new Error(message);
-        err.status = xhr.status;
-        err.detail = parsed?.detail ?? rawDetail;
-        reject(err);
-      }
     };
 
-    xhr.onerror = () => {
-      if (signal) signal.removeEventListener("abort", onAbort);
-      logApiError("[AeroVault Upload Chunk Network Error]", {
-        method: "PUT",
-        path: `/api/files/uploads/${uploadId}/chunks/${partIndex}`,
-        status: xhr.status || 0,
-        parsed: null,
-        rawText: "Network error",
-      });
-      const err = new Error("Network error while uploading file");
-      err.status = 0;
+    const failWith = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(err);
     };
 
-    // Stream raw binary Blob directly without multipart FormData overhead.
-    xhr.send(partBlob);
+    const onAbort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        // ignore abort errors
+      }
+      failWith(new DOMException("Upload cancelled", "AbortError"));
+    };
+
+    try {
+      xhr.open("PUT", partPath, true);
+      xhr.withCredentials = true;
+      xhr.timeout = CHUNK_UPLOAD_TIMEOUT_MS;
+      xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && onPartProgress) {
+          onPartProgress(event.loaded, event.total);
+        }
+      };
+
+      xhr.onload = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText));
+          } catch {
+            resolve({});
+          }
+        } else {
+          const { parsed, text } = parseErrorPayload(xhr.responseText || "");
+          logApiError("[AeroVault Upload Chunk Error]", {
+            method: "PUT",
+            path: partPath,
+            status: xhr.status,
+            parsed,
+            rawText: xhr.responseText || "",
+          });
+          const rawDetail = parsed?.detail ?? parsed?.message ?? parsed?.error ?? parsed ?? text;
+          const message = sanitizeErrorMessage(
+            rawDetail,
+            xhr.status,
+            `Upload failed (${xhr.status})`
+          );
+          const err = new Error(message);
+          err.status = xhr.status;
+          err.detail = parsed?.detail ?? rawDetail;
+          reject(err);
+        }
+      };
+
+      xhr.onerror = () => {
+        logApiError("[AeroVault Upload Chunk Network Error]", {
+          method: "PUT",
+          path: partPath,
+          status: xhr.status || 0,
+          parsed: null,
+          rawText: "Network error",
+        });
+        const err = new Error("Network error while uploading file");
+        err.status = 0;
+        failWith(err);
+      };
+
+      xhr.ontimeout = () => {
+        logApiError("[AeroVault Upload Chunk Timeout]", {
+          method: "PUT",
+          path: partPath,
+          status: 408,
+          parsed: null,
+          rawText: `Chunk upload timed out after ${Math.round(CHUNK_UPLOAD_TIMEOUT_MS / 1000)}s`,
+        });
+        const err = new Error("Upload timed out waiting for server response");
+        err.status = 408;
+        failWith(err);
+      };
+
+      xhr.onabort = () => {
+        failWith(new DOMException("Upload cancelled", "AbortError"));
+      };
+
+      // Stream raw binary Blob directly without multipart FormData overhead.
+      xhr.send(partBlob);
+    } catch (syncErr) {
+      failWith(syncErr);
+    }
   });
 }
 
@@ -328,13 +413,14 @@ async function sendPartWithRetries(uploadId, partIndex, partBlob, opts) {
       return await sendPartOnce(uploadId, partIndex, partBlob, opts);
     } catch (err) {
       if (err?.name === "AbortError") throw err;
-      const retryable = !err?.status || err.status === 429 || err.status >= 500;
+      const retryable =
+        !err?.status || err.status === 408 || err.status === 429 || err.status >= 500;
       if (!retryable || attempt >= PART_MAX_RETRIES) {
         throw err;
       }
       attempt += 1;
       if (opts?.onResetProgress) opts.onResetProgress();
-      const delayMs = 250 * attempt + Math.random() * 180;
+      const delayMs = 300 * attempt + Math.random() * 180;
       await new Promise((r) => setTimeout(r, delayMs));
     }
   }
@@ -410,7 +496,11 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
         });
       };
 
-      const workerCount = Math.min(PART_CONCURRENCY, totalParts);
+      const serverConcurrency =
+        Number.isInteger(initData.concurrency) && initData.concurrency >= 1
+          ? initData.concurrency
+          : PART_CONCURRENCY;
+      const workerCount = Math.min(PART_CONCURRENCY, serverConcurrency, totalParts);
       const workers = Array.from({ length: workerCount }, async () => {
         while (true) {
           if (signal?.aborted) {
@@ -464,7 +554,10 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
       `[AeroVault Upload Failed] file=${file?.name || "untitled"} size=${file?.size ?? 0} status=${err?.status ?? "unknown"} detail=${extractErrorDetail(err?.detail ?? err?.message)}`
     );
     try {
-      await apiRequest(`/api/files/uploads/${uploadId}`, { method: "DELETE" });
+      await apiRequest(`/api/files/uploads/${uploadId}`, {
+        method: "DELETE",
+        timeoutMs: CLEANUP_TIMEOUT_MS,
+      });
     } catch {
       // ignore cleanup error
     }

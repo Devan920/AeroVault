@@ -246,6 +246,66 @@ async def test_auth_era_sqlite_with_owner_id_column_works_without_login(
 
 
 @pytest.mark.asyncio
+async def test_chunk_size_capped_and_retry_limit_raises_502(tmp_path: Path) -> None:
+    calls = {"count": 0}
+
+    async def always_500(_request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(502, json={"message": "Bad Gateway"})
+
+    cap_settings = Settings(
+        ENVIRONMENT="development",
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'cap.db').as_posix()}",
+        chunk_size_bytes=32 * 1024 * 1024,  # oversized -> must cap at 8 MiB
+        static_dir="",
+    )
+    engine = create_engine_from_url(cap_settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=cap_settings)
+    app.state.settings = cap_settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=cap_settings.webhook_urls,
+        transport=httpx.MockTransport(always_500),
+    )
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: cap_settings
+    app.dependency_overrides[get_db] = override_db
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as ac:
+        init_res = await ac.post(
+            "/api/files/uploads/init",
+            json={"filename": "fail.bin", "mime_type": "application/octet-stream", "total_size": 1024},
+        )
+        assert init_res.status_code == 201
+        assert init_res.json()["chunk_size"] == 8 * 1024 * 1024
+        assert init_res.json()["concurrency"] == 1
+        uid = init_res.json()["upload_id"]
+
+        # Patch asyncio.sleep inside webhook_pool only for fast retry verification, or let real <8s run?
+        chunk_res = await ac.put(
+            f"/api/files/uploads/{uid}/chunks/0",
+            content=b"x" * 1024,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert chunk_res.status_code == 502
+        assert calls["count"] == 5  # 1 initial + 4 retries max
+
+    await pool.close()
+    await dispose_db(engine)
+
+
+@pytest.mark.asyncio
 async def test_chunked_upload_round_robin_and_range_streaming(
     client: httpx.AsyncClient,
     test_app,
@@ -585,7 +645,7 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         sw_res = await ac.get("/service-worker.js")
         assert sw_res.status_code == 200
         assert "javascript" in sw_res.headers["content-type"].lower()
-        assert "aerovault-shell-v8" in sw_res.text
+        assert "aerovault-shell-v9" in sw_res.text
 
         index_res = await ac.get("/")
         assert index_res.status_code == 200
@@ -659,6 +719,7 @@ async def test_single_webhook_parallel_uploads_and_query_params(
             },
         )
         assert init_res.status_code == 201
+        assert init_res.json()["concurrency"] == 1
         uid = init_res.json()["upload_id"]
         csize = init_res.json()["chunk_size"]
         total_chunks = init_res.json()["total_chunks"]
@@ -689,6 +750,66 @@ async def test_single_webhook_parallel_uploads_and_query_params(
         streamed = await ac.get(f"/api/files/{uid}/content")
         assert streamed.status_code == 200
         assert streamed.content == payload
+
+    await pool.close()
+    await dispose_db(engine)
+
+
+@pytest.mark.asyncio
+async def test_chunk_size_capped_and_retry_limit_raises_502(tmp_path: Path) -> None:
+    calls = {"count": 0}
+
+    async def always_500(_request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(502, json={"message": "Bad Gateway"})
+
+    cap_settings = Settings(
+        ENVIRONMENT="development",
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'cap.db').as_posix()}",
+        chunk_size_bytes=32 * 1024 * 1024,  # oversized -> must cap at 8 MiB
+        static_dir="",
+    )
+    engine = create_engine_from_url(cap_settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=cap_settings)
+    app.state.settings = cap_settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=cap_settings.webhook_urls,
+        transport=httpx.MockTransport(always_500),
+    )
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: cap_settings
+    app.dependency_overrides[get_db] = override_db
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as ac:
+        init_res = await ac.post(
+            "/api/files/uploads/init",
+            json={"filename": "fail.bin", "mime_type": "application/octet-stream", "total_size": 1024},
+        )
+        assert init_res.status_code == 201
+        assert init_res.json()["chunk_size"] == 8 * 1024 * 1024
+        assert init_res.json()["concurrency"] == 1
+        uid = init_res.json()["upload_id"]
+
+        # Patch asyncio.sleep inside webhook_pool only for fast retry verification, or let real <8s run?
+        chunk_res = await ac.put(
+            f"/api/files/uploads/{uid}/chunks/0",
+            content=b"x" * 1024,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert chunk_res.status_code == 502
+        assert calls["count"] == 5  # 1 initial + 4 retries max
 
     await pool.close()
     await dispose_db(engine)
@@ -728,6 +849,66 @@ async def test_unconfigured_webhooks_returns_clean_503(tmp_path: Path) -> None:
         )
         assert res.status_code == 503
         assert "DISCORD_WEBHOOKS" in res.json()["detail"]
+
+    await pool.close()
+    await dispose_db(engine)
+
+
+@pytest.mark.asyncio
+async def test_chunk_size_capped_and_retry_limit_raises_502(tmp_path: Path) -> None:
+    calls = {"count": 0}
+
+    async def always_500(_request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(502, json={"message": "Bad Gateway"})
+
+    cap_settings = Settings(
+        ENVIRONMENT="development",
+        DISCORD_WEBHOOKS="https://discord.com/api/webhooks/wh1/tok1",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'cap.db').as_posix()}",
+        chunk_size_bytes=32 * 1024 * 1024,  # oversized -> must cap at 8 MiB
+        static_dir="",
+    )
+    engine = create_engine_from_url(cap_settings.async_database_url)
+    await init_db(engine)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = create_app(custom_settings=cap_settings)
+    app.state.settings = cap_settings
+    app.state.session_factory = session_factory
+    pool = WebhookPool(
+        webhook_urls=cap_settings.webhook_urls,
+        transport=httpx.MockTransport(always_500),
+    )
+    app.state.webhook_pool = pool
+
+    async def override_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_settings] = lambda: cap_settings
+    app.dependency_overrides[get_db] = override_db
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as ac:
+        init_res = await ac.post(
+            "/api/files/uploads/init",
+            json={"filename": "fail.bin", "mime_type": "application/octet-stream", "total_size": 1024},
+        )
+        assert init_res.status_code == 201
+        assert init_res.json()["chunk_size"] == 8 * 1024 * 1024
+        assert init_res.json()["concurrency"] == 1
+        uid = init_res.json()["upload_id"]
+
+        # Patch asyncio.sleep inside webhook_pool only for fast retry verification, or let real <8s run?
+        chunk_res = await ac.put(
+            f"/api/files/uploads/{uid}/chunks/0",
+            content=b"x" * 1024,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert chunk_res.status_code == 502
+        assert calls["count"] == 5  # 1 initial + 4 retries max
 
     await pool.close()
     await dispose_db(engine)

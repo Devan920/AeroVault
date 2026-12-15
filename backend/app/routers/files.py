@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import mimetypes
 from typing import Optional
@@ -49,6 +50,8 @@ router = APIRouter(
     prefix="/api/files",
     tags=["files"],
 )
+logger = logging.getLogger("aerovault.files")
+MAX_DISCORD_CHUNK_BYTES = 8 * 1024 * 1024
 
 
 def _guess_mime_type(filename: str, provided: Optional[str]) -> str:
@@ -68,12 +71,14 @@ async def init_chunked_upload(
 ) -> UploadInitResponse:
     pool = request.app.state.webhook_pool
     if not pool.is_configured and body.total_size > 0:
+        logger.error("upload_failed stage=init reason=webhooks_unconfigured")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Storage nodes are not configured. Set DISCORD_WEBHOOKS in your environment.",
         )
 
     if body.total_size > settings.max_upload_file_bytes:
+        logger.error("upload_failed stage=init reason=file_too_large size=%d", body.total_size)
         raise HTTPException(
             status_code=413,
             detail="File exceeds maximum permitted upload size",
@@ -81,9 +86,10 @@ async def init_chunked_upload(
 
     await ensure_folder_exists(db, body.folder_id)
 
-    chunk_size = max(1024, settings.chunk_size_bytes)
+    chunk_size = min(max(1024, settings.chunk_size_bytes), MAX_DISCORD_CHUNK_BYTES)
     total_chunks = math.ceil(body.total_size / chunk_size) if body.total_size > 0 else 0
     mime_type = _guess_mime_type(body.filename, body.mime_type)
+    concurrency = 1 if pool.node_count <= 1 else min(4, pool.node_count)
 
     record = FileRecord(
         name=body.filename,
@@ -98,11 +104,23 @@ async def init_chunked_upload(
     await db.commit()
     await db.refresh(record)
 
+    logger.info(
+        "upload_start upload_id=%s filename=%s size=%d chunk_size=%d total_chunks=%d endpoints=%d concurrency=%d",
+        record.id,
+        record.name,
+        body.total_size,
+        chunk_size,
+        total_chunks,
+        pool.node_count,
+        concurrency,
+    )
+
     return UploadInitResponse(
         upload_id=record.id,
         chunk_size=chunk_size,
         total_chunks=total_chunks,
         status=record.status,
+        concurrency=concurrency,
     )
 
 
@@ -142,7 +160,9 @@ async def _read_chunk_payload(request: Request, max_bytes: int) -> bytes:
                 detail="Chunk payload exceeds negotiated chunk size",
             )
         buf.extend(part)
-    return bytes(buf)
+    data = bytes(buf)
+    buf.clear()
+    return data
 
 
 @router.put("/uploads/{upload_id}/chunks/{chunk_index}", response_model=ChunkUploadResponse)
@@ -213,9 +233,22 @@ async def upload_file_chunk(
             data, f"{file_id[:8]}_part_{chunk_index:05d}.bin"
         )
     except WebhookConfigurationError as exc:
+        logger.error("upload_failed upload_id=%s stage=chunk chunk_index=%d error=%s", file_id, chunk_index, type(exc).__name__)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except UpstreamStorageError as exc:
+        logger.error("upload_failed upload_id=%s stage=chunk chunk_index=%d error=%s", file_id, chunk_index, exc)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    finally:
+        del data
+
+    logger.info(
+        "chunk_sent upload_id=%s chunk_index=%d/%d size=%d node=%d",
+        file_id,
+        chunk_index + 1,
+        total_chunks,
+        uploaded.size,
+        uploaded.webhook_index,
+    )
 
     db_chunk = FileChunk(
         file_id=file_id,
@@ -232,6 +265,7 @@ async def upload_file_chunk(
     db.add(db_chunk)
     try:
         await db.commit()
+        logger.info("db_saved upload_id=%s stage=chunk chunk_index=%d", file_id, chunk_index)
     except IntegrityError:
         await db.rollback()
         schedule_remote_cleanup(
@@ -289,6 +323,14 @@ async def complete_chunked_upload(
     )
 
     if chunk_count != record.total_chunks or bytes_stored != record.size:
+        logger.error(
+            "upload_failed upload_id=%s stage=complete received_chunks=%d/%d bytes=%d/%d",
+            record.id,
+            chunk_count,
+            record.total_chunks,
+            bytes_stored,
+            record.size,
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -301,6 +343,12 @@ async def complete_chunked_upload(
     record.updated_at = utcnow()
     await db.commit()
     await db.refresh(record)
+    logger.info(
+        "db_saved upload_id=%s stage=complete total_chunks=%d size=%d",
+        record.id,
+        record.total_chunks,
+        record.size,
+    )
     return file_to_schema(record)
 
 
@@ -347,7 +395,7 @@ async def upload_single_file(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     mime_type = _guess_mime_type(filename, file.content_type)
-    chunk_size = max(1024, settings.chunk_size_bytes)
+    chunk_size = min(max(1024, settings.chunk_size_bytes), MAX_DISCORD_CHUNK_BYTES)
 
     record = FileRecord(
         name=filename,
@@ -366,13 +414,29 @@ async def upload_single_file(
     uploaded_targets: list[tuple[str, str, int]] = []
     chunk_index = 0
     total_size = 0
-    semaphore = asyncio.Semaphore(4)
+    max_in_flight = 1 if pool.node_count <= 1 else min(4, pool.node_count)
+    semaphore = asyncio.Semaphore(max_in_flight)
     in_flight: list[asyncio.Task] = []
+
+    logger.info(
+        "upload_start upload_id=%s mode=single_request filename=%s chunk_size=%d concurrency=%d",
+        record.id,
+        record.name,
+        chunk_size,
+        max_in_flight,
+    )
 
     async def _upload_slice(idx: int, slice_bytes: bytes):
         async with semaphore:
             uploaded = await pool.upload_chunk(
                 slice_bytes, f"{record.id[:8]}_part_{idx:05d}.bin"
+            )
+            logger.info(
+                "chunk_sent upload_id=%s chunk_index=%d size=%d node=%d",
+                record.id,
+                idx,
+                uploaded.size,
+                uploaded.webhook_index,
             )
             return idx, uploaded
 
@@ -394,6 +458,7 @@ async def upload_single_file(
                 )
 
             data = bytes(buf)
+            buf.clear()
             total_size += len(data)
             if total_size > settings.max_upload_file_bytes:
                 raise HTTPException(
@@ -402,9 +467,10 @@ async def upload_single_file(
                 )
 
             in_flight.append(asyncio.create_task(_upload_slice(chunk_index, data)))
+            del data
             chunk_index += 1
 
-            if len(in_flight) >= 4:
+            if len(in_flight) >= max_in_flight:
                 done_task = in_flight.pop(0)
                 idx, uploaded = await done_task
                 uploaded_targets.append(
@@ -452,8 +518,15 @@ async def upload_single_file(
         record.updated_at = utcnow()
         await db.commit()
         await db.refresh(record)
+        logger.info(
+            "db_saved upload_id=%s mode=single_request total_chunks=%d size=%d",
+            record.id,
+            record.total_chunks,
+            record.size,
+        )
         return file_to_schema(record)
-    except HTTPException:
+    except HTTPException as exc:
+        logger.error("upload_failed upload_id=%s stage=single_request status=%d", record.id, exc.status_code)
         for t in in_flight:
             t.cancel()
         if in_flight:
@@ -463,6 +536,7 @@ async def upload_single_file(
         schedule_remote_cleanup(pool, uploaded_targets)
         raise
     except WebhookConfigurationError as exc:
+        logger.error("upload_failed upload_id=%s stage=single_request error=%s", record.id, type(exc).__name__)
         for t in in_flight:
             t.cancel()
         if in_flight:
@@ -471,6 +545,7 @@ async def upload_single_file(
         await db.commit()
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except UpstreamStorageError as exc:
+        logger.error("upload_failed upload_id=%s stage=single_request error=%s", record.id, exc)
         for t in in_flight:
             t.cancel()
         if in_flight:
@@ -479,7 +554,8 @@ async def upload_single_file(
         await db.commit()
         schedule_remote_cleanup(pool, uploaded_targets)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    except Exception:
+    except Exception as exc:
+        logger.error("upload_failed upload_id=%s stage=single_request error=%s", record.id, type(exc).__name__)
         for t in in_flight:
             t.cancel()
         if in_flight:

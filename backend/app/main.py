@@ -49,11 +49,16 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         app.state.settings = app_settings
         app.state.session_factory = async_session_factory
         http_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(app_settings.discord_request_timeout, connect=20.0),
+            timeout=httpx.Timeout(
+                connect=15.0,
+                read=app_settings.discord_request_timeout,
+                write=app_settings.discord_request_timeout,
+                pool=30.0,
+            ),
             follow_redirects=True,
             limits=httpx.Limits(
-                max_connections=100,
-                max_keepalive_connections=40,
+                max_connections=32 if len(app_settings.webhook_urls) <= 1 else 100,
+                max_keepalive_connections=10 if len(app_settings.webhook_urls) <= 1 else 40,
                 keepalive_expiry=60.0,
             ),
         )
@@ -63,7 +68,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             webhook_urls=app_settings.webhook_urls,
             request_timeout=app_settings.discord_request_timeout,
             client=http_client,
-            max_concurrent_uploads=1 if webhook_count <= 1 else max(2, min(12, webhook_count * 2)),
+            max_concurrent_uploads=1 if webhook_count <= 1 else max(2, min(8, webhook_count * 2)),
         )
         logger.info(
             "Storage pool initialized (endpoints=%d, mode=%s)",
