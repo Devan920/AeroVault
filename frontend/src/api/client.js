@@ -1,7 +1,8 @@
-const PART_CONCURRENCY = 4;
+const PART_CONCURRENCY = 2;
 const PART_MAX_RETRIES = 2;
-const API_TIMEOUT_MS = 45000;
-const CHUNK_UPLOAD_TIMEOUT_MS = 90000;
+const API_TIMEOUT_MS = 60000;
+const CHUNK_UPLOAD_TIMEOUT_MS = 240000;
+const COMPLETE_TIMEOUT_MS = 120000;
 const CLEANUP_TIMEOUT_MS = 8000;
 
 const DEFAULT_HEADERS = {
@@ -58,10 +59,20 @@ function sanitizeErrorMessage(raw, status, fallback = "") {
   if (!msg || msg === "[object Object]") {
     msg = fallback || `Request failed (${status || "error"})`;
   }
+  if (status === 413) {
+    return "File part exceeds maximum upload size (HTTP 413).";
+  }
+  if (status === 504) {
+    return "Server timed out finishing upload (HTTP 504).";
+  }
   if (BACKEND_LEAK_RE.test(msg)) {
-    if (status === 503) return "Cloud storage is temporarily unavailable.";
-    if (status === 502) return "Cloud storage could not process this file right now.";
+    if (status === 503) return "Cloud storage is temporarily unavailable (HTTP 503).";
+    if (status === 502) return "Storage gateway error while saving file (HTTP 502).";
+    if (status) return `Storage request error (HTTP ${status}).`;
     return "An unexpected storage error occurred. Please try again.";
+  }
+  if (status && status >= 500 && !String(msg).includes(String(status))) {
+    return `${msg} (HTTP ${status})`;
   }
   return msg;
 }
@@ -347,6 +358,10 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
             resolve({});
           }
         } else {
+          const responseSnippet = String(xhr.responseText || "").slice(0, 600);
+          console.error(
+            `[AeroVault Upload Chunk Failed] path=${partPath} xhr.status=${xhr.status} xhr.responseText=${responseSnippet}`
+          );
           const { parsed, text } = parseErrorPayload(xhr.responseText || "");
           logApiError("[AeroVault Upload Chunk Error]", {
             method: "PUT",
@@ -359,25 +374,23 @@ function sendPartOnce(uploadId, partIndex, partBlob, { signal, onPartProgress })
           const message = sanitizeErrorMessage(
             rawDetail,
             xhr.status,
-            `Upload failed (${xhr.status})`
+            `Upload failed (HTTP ${xhr.status})`
           );
           const err = new Error(message);
           err.status = xhr.status;
           err.detail = parsed?.detail ?? rawDetail;
+          err.responseText = responseSnippet;
           reject(err);
         }
       };
 
       xhr.onerror = () => {
-        logApiError("[AeroVault Upload Chunk Network Error]", {
-          method: "PUT",
-          path: partPath,
-          status: xhr.status || 0,
-          parsed: null,
-          rawText: "Network error",
-        });
-        const err = new Error("Network error while uploading file");
-        err.status = 0;
+        console.error(
+          `[AeroVault Upload Chunk Network Error] path=${partPath} xhr.status=${xhr.status || 0} xhr.responseText=${String(xhr.responseText || "").slice(0, 300)}`
+        );
+        const err = new Error("Network connection dropped during upload (status 0)");
+        err.status = xhr.status || 0;
+        err.responseText = String(xhr.responseText || "");
         failWith(err);
       };
 
@@ -440,9 +453,15 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
 
   const { upload_id: uploadId, chunk_size: partSize, total_chunks: totalParts } = initData;
   const startedAt = performance.now();
+  let lastReportedPercent = 0;
+
+  const emitWithTrack = (payload) => {
+    lastReportedPercent = payload.percent ?? lastReportedPercent;
+    if (onProgress) onProgress(payload);
+  };
 
   if (onProgress) {
-    onProgress({
+    emitWithTrack({
       uploadedBytes: 0,
       totalBytes: file.size,
       percent: totalParts === 0 ? 100 : 0,
@@ -487,7 +506,7 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
             ? Math.min(99, Math.round((totalLoaded / file.size) * 100))
             : 100;
 
-        onProgress({
+        emitWithTrack({
           uploadedBytes: totalLoaded,
           totalBytes: file.size,
           percent,
@@ -535,11 +554,12 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
 
     const completedFile = await apiRequest(`/api/files/uploads/${uploadId}/complete`, {
       method: "POST",
+      timeoutMs: COMPLETE_TIMEOUT_MS,
       signal,
     });
 
     if (onProgress) {
-      onProgress({
+      emitWithTrack({
         uploadedBytes: file.size,
         totalBytes: file.size,
         percent: 100,
@@ -551,7 +571,7 @@ export async function uploadFile(file, folderId = null, { signal, onProgress } =
     return completedFile;
   } catch (err) {
     console.error(
-      `[AeroVault Upload Failed] file=${file?.name || "untitled"} size=${file?.size ?? 0} status=${err?.status ?? "unknown"} detail=${extractErrorDetail(err?.detail ?? err?.message)}`
+      `[AeroVault Upload Failed] file=${file?.name || "untitled"} size=${file?.size ?? 0} percent=${lastReportedPercent}% status=${err?.status ?? "unknown"} detail=${extractErrorDetail(err?.detail ?? err?.message)} responseText=${String(err?.responseText || "").slice(0, 300)}`
     );
     try {
       await apiRequest(`/api/files/uploads/${uploadId}`, {

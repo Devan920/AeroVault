@@ -89,7 +89,7 @@ async def init_chunked_upload(
     chunk_size = min(max(1024, settings.chunk_size_bytes), MAX_DISCORD_CHUNK_BYTES)
     total_chunks = math.ceil(body.total_size / chunk_size) if body.total_size > 0 else 0
     mime_type = _guess_mime_type(body.filename, body.mime_type)
-    concurrency = 1 if pool.node_count <= 1 else min(4, pool.node_count)
+    concurrency = 1 if pool.node_count <= 1 else min(2, pool.node_count)
 
     record = FileRecord(
         name=body.filename,
@@ -260,31 +260,54 @@ async def upload_file_chunk(
         attachment_url=uploaded.attachment_url,
         url_expires_at=uploaded.url_expires_at,
     )
-    db.add(db_chunk)
     try:
-        await db.commit()
-        logger.info("db_saved upload_id=%s stage=chunk chunk_index=%d", file_id, chunk_index)
-    except IntegrityError:
-        await db.rollback()
-        schedule_remote_cleanup(
-            pool,
-            [(uploaded.webhook_id, uploaded.message_id, uploaded.webhook_index)],
-        )
-
-    uploaded_count = int(
-        await db.scalar(
-            select(func.count(FileChunk.id)).where(FileChunk.file_id == file_id)
-        )
-        or 0
-    )
-    bytes_stored = int(
-        await db.scalar(
-            select(func.coalesce(func.sum(FileChunk.size), 0)).where(
-                FileChunk.file_id == file_id
+        db.add(db_chunk)
+        try:
+            await db.commit()
+            logger.info("db_saved upload_id=%s stage=chunk chunk_index=%d", file_id, chunk_index)
+        except IntegrityError:
+            await db.rollback()
+            schedule_remote_cleanup(
+                pool,
+                [(uploaded.webhook_id, uploaded.message_id, uploaded.webhook_index)],
             )
+
+        uploaded_count = int(
+            await db.scalar(
+                select(func.count(FileChunk.id)).where(FileChunk.file_id == file_id)
+            )
+            or 0
         )
-        or 0
-    )
+        bytes_stored = int(
+            await db.scalar(
+                select(func.coalesce(func.sum(FileChunk.size), 0)).where(
+                    FileChunk.file_id == file_id
+                )
+            )
+            or 0
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await db.rollback()
+        logger.exception(
+            "Upload failed saving chunk metadata upload_id=%s chunk_index=%d",
+            file_id,
+            chunk_index,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to save chunk metadata: {type(exc).__name__}",
+        ) from exc
+
+    if uploaded_count == total_chunks:
+        logger.info(
+            "all_chunks_done upload_id=%s uploaded_chunks=%d/%d bytes_stored=%d",
+            file_id,
+            uploaded_count,
+            total_chunks,
+            bytes_stored,
+        )
 
     return ChunkUploadResponse(
         upload_id=file_id,
@@ -300,54 +323,88 @@ async def complete_chunked_upload(
     upload_id: str,
     db: AsyncSession = Depends(get_db),
 ) -> FileResponse:
-    record = await get_file_or_404(db, upload_id, required_status=None)
+    try:
+        record = await get_file_or_404(db, upload_id, required_status=None)
 
-    if record.status == "ready":
-        return file_to_schema(record)
+        if record.status == "ready":
+            logger.info("returning_200 upload_id=%s already_ready=true", record.id)
+            return file_to_schema(record)
 
-    chunk_count = int(
-        await db.scalar(
-            select(func.count(FileChunk.id)).where(FileChunk.file_id == record.id)
-        )
-        or 0
-    )
-    bytes_stored = int(
-        await db.scalar(
-            select(func.coalesce(func.sum(FileChunk.size), 0)).where(
-                FileChunk.file_id == record.id
+        chunk_count = int(
+            await db.scalar(
+                select(func.count(FileChunk.id)).where(FileChunk.file_id == record.id)
             )
+            or 0
         )
-        or 0
-    )
+        bytes_stored = int(
+            await db.scalar(
+                select(func.coalesce(func.sum(FileChunk.size), 0)).where(
+                    FileChunk.file_id == record.id
+                )
+            )
+            or 0
+        )
 
-    if chunk_count != record.total_chunks or bytes_stored != record.size:
-        logger.error(
-            "upload_failed upload_id=%s stage=complete received_chunks=%d/%d bytes=%d/%d",
+        logger.info(
+            "all_chunks_done upload_id=%s received_chunks=%d/%d bytes_stored=%d/%d",
             record.id,
             chunk_count,
             record.total_chunks,
             bytes_stored,
             record.size,
         )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Upload incomplete: received {chunk_count}/{record.total_chunks} chunks "
-                f"({bytes_stored}/{record.size} bytes)"
-            ),
+
+        if chunk_count != record.total_chunks or bytes_stored != record.size:
+            logger.error(
+                "upload_failed upload_id=%s stage=complete received_chunks=%d/%d bytes=%d/%d",
+                record.id,
+                chunk_count,
+                record.total_chunks,
+                bytes_stored,
+                record.size,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Upload incomplete: received {chunk_count}/{record.total_chunks} chunks "
+                    f"({bytes_stored}/{record.size} bytes)"
+                ),
+            )
+
+        logger.info(
+            "sqlite_commit_start upload_id=%s filename=%s size=%d",
+            record.id,
+            record.name,
+            record.size,
+        )
+        record.status = "ready"
+        record.updated_at = utcnow()
+        await db.commit()
+        await db.refresh(record)
+        logger.info(
+            "sqlite_commit_done upload_id=%s status=%s total_chunks=%d",
+            record.id,
+            record.status,
+            record.total_chunks,
         )
 
-    record.status = "ready"
-    record.updated_at = utcnow()
-    await db.commit()
-    await db.refresh(record)
-    logger.info(
-        "db_saved upload_id=%s stage=complete total_chunks=%d size=%d",
-        record.id,
-        record.total_chunks,
-        record.size,
-    )
-    return file_to_schema(record)
+        response_model = file_to_schema(record)
+        logger.info(
+            "returning_200 upload_id=%s filename=%s size=%d",
+            record.id,
+            response_model.name,
+            response_model.size,
+        )
+        return response_model
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Upload failed during finalization upload_id=%s", upload_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Upload finalization failed: {type(exc).__name__}",
+        ) from exc
 
 
 @router.delete("/uploads/{upload_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -412,7 +469,7 @@ async def upload_single_file(
     uploaded_targets: list[tuple[str, str, int]] = []
     chunk_index = 0
     total_size = 0
-    max_in_flight = 1 if pool.node_count <= 1 else min(4, pool.node_count)
+    max_in_flight = 1 if pool.node_count <= 1 else min(2, pool.node_count)
     semaphore = asyncio.Semaphore(max_in_flight)
     in_flight: list[asyncio.Task] = []
 
@@ -508,6 +565,13 @@ async def upload_single_file(
                     )
                 )
 
+        logger.info(
+            "all_chunks_done upload_id=%s mode=single_request total_chunks=%d size=%d",
+            record.id,
+            chunk_index,
+            total_size,
+        )
+        logger.info("sqlite_commit_start upload_id=%s mode=single_request filename=%s", record.id, record.name)
         record.size = total_size
         record.total_chunks = chunk_index
         record.status = "ready"
@@ -515,14 +579,21 @@ async def upload_single_file(
         await db.commit()
         await db.refresh(record)
         logger.info(
-            "db_saved upload_id=%s mode=single_request total_chunks=%d size=%d",
+            "sqlite_commit_done upload_id=%s mode=single_request total_chunks=%d size=%d",
             record.id,
             record.total_chunks,
             record.size,
         )
-        return file_to_schema(record)
+        response_model = file_to_schema(record)
+        logger.info(
+            "returning_200 upload_id=%s mode=single_request filename=%s size=%d",
+            record.id,
+            response_model.name,
+            response_model.size,
+        )
+        return response_model
     except HTTPException as exc:
-        logger.error("upload_failed upload_id=%s stage=single_request status=%d", record.id, exc.status_code)
+        logger.error("upload_failed upload_id=%s stage=single_request status=%d detail=%s", record.id, exc.status_code, exc.detail)
         for t in in_flight:
             t.cancel()
         if in_flight:
@@ -551,15 +622,22 @@ async def upload_single_file(
         schedule_remote_cleanup(pool, uploaded_targets)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except Exception as exc:
-        logger.error("upload_failed upload_id=%s stage=single_request error=%s", record.id, type(exc).__name__)
+        logger.exception("Upload failed during single-request upload upload_id=%s", record.id)
         for t in in_flight:
             t.cancel()
         if in_flight:
             await asyncio.gather(*in_flight, return_exceptions=True)
-        await db.delete(record)
-        await db.commit()
+        await db.rollback()
+        try:
+            await db.delete(record)
+            await db.commit()
+        except Exception:
+            await db.rollback()
         schedule_remote_cleanup(pool, uploaded_targets)
-        raise
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Upload failed: {type(exc).__name__}",
+        ) from exc
     finally:
         await file.close()
 

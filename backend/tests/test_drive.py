@@ -250,38 +250,47 @@ async def test_chunked_upload_round_robin_and_range_streaming(
     client: httpx.AsyncClient,
     test_app,
     mock_discord,
+    caplog,
 ) -> None:
     _app, session_factory, _settings = test_app
     payload = bytes((i * 37) % 256 for i in range(4500))
 
-    init_res = await client.post(
-        "/api/files/uploads/init",
-        json={
-            "filename": "sample-video.mp4",
-            "mime_type": "video/mp4",
-            "total_size": len(payload),
-            "folder_id": None,
-        },
-    )
-    assert init_res.status_code == 201
-    init_data = init_res.json()
-    upload_id = init_data["upload_id"]
-    chunk_size = init_data["chunk_size"]
-    assert chunk_size == 1024
-    assert init_data["total_chunks"] == 5
-
-    for idx in range(5):
-        piece = payload[idx * chunk_size : (idx + 1) * chunk_size]
-        chunk_res = await client.put(
-            f"/api/files/uploads/{upload_id}/chunks/{idx}",
-            files={"chunk": (f"part_{idx}.bin", piece, "application/octet-stream")},
+    with caplog.at_level("INFO"):
+        init_res = await client.post(
+            "/api/files/uploads/init",
+            json={
+                "filename": "sample-video.mp4",
+                "mime_type": "video/mp4",
+                "total_size": len(payload),
+                "folder_id": None,
+            },
         )
-        assert chunk_res.status_code == 200
-        assert chunk_res.json()["uploaded_chunks"] == idx + 1
+        assert init_res.status_code == 201
+        init_data = init_res.json()
+        upload_id = init_data["upload_id"]
+        chunk_size = init_data["chunk_size"]
+        assert chunk_size == 1024
+        assert init_data["total_chunks"] == 5
+        assert init_data["concurrency"] == 2
 
-    complete_res = await client.post(f"/api/files/uploads/{upload_id}/complete")
-    assert complete_res.status_code == 200
-    file_meta = complete_res.json()
+        for idx in range(5):
+            piece = payload[idx * chunk_size : (idx + 1) * chunk_size]
+            chunk_res = await client.put(
+                f"/api/files/uploads/{upload_id}/chunks/{idx}",
+                files={"chunk": (f"part_{idx}.bin", piece, "application/octet-stream")},
+            )
+            assert chunk_res.status_code == 200
+            assert chunk_res.json()["uploaded_chunks"] == idx + 1
+
+        complete_res = await client.post(f"/api/files/uploads/{upload_id}/complete")
+        assert complete_res.status_code == 200
+        file_meta = complete_res.json()
+
+    joined_logs = "\n".join(rec.message for rec in caplog.records)
+    assert "all_chunks_done" in joined_logs
+    assert "sqlite_commit_start" in joined_logs
+    assert "sqlite_commit_done" in joined_logs
+    assert "returning_200" in joined_logs
     assert file_meta["name"] == "sample-video.mp4"
     assert file_meta["size"] == 4500
     assert file_meta["total_chunks"] == 5
@@ -585,7 +594,7 @@ async def test_built_frontend_pwa_assets_served(tmp_path) -> None:
         sw_res = await ac.get("/service-worker.js")
         assert sw_res.status_code == 200
         assert "javascript" in sw_res.headers["content-type"].lower()
-        assert "aerovault-shell-v9" in sw_res.text
+        assert "aerovault-shell-v10" in sw_res.text
 
         index_res = await ac.get("/")
         assert index_res.status_code == 200
